@@ -440,6 +440,11 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
     The QGC pattern matches any casing because AppImages re-exec into a mount
     whose command line differs from the original AppImage path.
     """
+    # QGC refuses to start as root ("You are running QGroundControl as
+    # root... QGroundControl will now exit"), so drop privileges to a
+    # dedicated unprivileged user via setpriv (root-only invocation, which
+    # the supervisor already is).
+    QGC_USER = "qgc"
     qgc_env = os.environ.copy()
     qgc_env["DISPLAY"] = args.display
     qgc_env["QT_QUICK_CONTROLS_STYLE"] = "Default"
@@ -449,11 +454,12 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
     # creation then fails and QGC misreports it as "a second instance is
     # already running". Point it at the qgc-owned runtime dir instead.
     qgc_env["XDG_RUNTIME_DIR"] = "/tmp/runtime-qgc"
-    # QGC refuses to start as root ("You are running QGroundControl as
-    # root... QGroundControl will now exit"), so drop privileges to a
-    # dedicated unprivileged user via setpriv (root-only invocation, which
-    # the supervisor already is).
-    QGC_USER = "qgc"
+    # QGC's serial-permission gate greps /etc/group for the dialout line
+    # containing $USER. The supervisor's root env leaks USER=root through
+    # setpriv (which does not sanitize it), so the check looks for "root"
+    # instead of "qgc" and fails forever even with dialout membership.
+    qgc_env["USER"] = QGC_USER
+    qgc_env["LOGNAME"] = QGC_USER
     qgc_env["HOME"] = f"/home/{QGC_USER}"
     qgc_cmd = [
         "setpriv", "--reuid", QGC_USER, "--regid", QGC_USER,
@@ -552,6 +558,12 @@ def run_supervisor(args: argparse.Namespace, specs: list[ProcessSpec]) -> int:
     """Start missing processes, wait for noVNC, then supervise and restart."""
     procs: dict[str, subprocess.Popen | None] = {}
     restarts: dict[str, int] = {spec.name: 0 for spec in specs}
+    # Consecutive dead observations per spec. The AppImage start sequence
+    # (setpriv -> AppImage -> AppRun sh -> binary) has millisecond windows
+    # where no cmdline matches the pattern; require two consecutive misses
+    # (10 s apart) before restarting so a starting instance is never
+    # mistaken for a dead one (which would burn the restart budget).
+    dead_streak: dict[str, int] = {spec.name: 0 for spec in specs}
 
     for spec in specs:
         if is_running(spec.pgrep_pattern):
@@ -589,13 +601,31 @@ def run_supervisor(args: argparse.Namespace, specs: list[ProcessSpec]) -> int:
             break
         statuses: list[str] = []
         for spec in specs:
+            proc = procs[spec.name]
+            if proc is not None and proc.poll() is not None:
+                # Tracked parent exited — but the AppImage runtime forks
+                # (AppRun sh + re-exec'd binary outlive it, reparented).
+                # Only restart if NO live instance remains; otherwise adopt
+                # the survivors instead of stacking a duplicate that trips
+                # the single-instance guard.
+                procs[spec.name] = None
+                if is_running(spec.pgrep_pattern):
+                    log_status(f"{spec.name}: tracked parent exited, "
+                               f"live instance adopted")
+                proc = None
             if child_is_alive(spec, procs[spec.name]):
+                dead_streak[spec.name] = 0
                 statuses.append(f"{spec.name}=up")
+                continue
+            dead_streak[spec.name] += 1
+            if dead_streak[spec.name] < 2:
+                statuses.append(f"{spec.name}=maybe-down(1/2)")
                 continue
             if restarts[spec.name] >= MAX_RESTARTS_PER_CHILD:
                 statuses.append(f"{spec.name}=dead(give-up)")
                 continue
             restarts[spec.name] += 1
+            dead_streak[spec.name] = 0
             if spec.name == 'qgroundcontrol':
                 # Same orphan cleanup as initial start: never stack a new
                 # QGC on top of a half-dead one holding the lock.
