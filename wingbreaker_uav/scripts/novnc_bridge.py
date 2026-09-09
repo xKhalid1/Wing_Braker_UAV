@@ -309,6 +309,60 @@ def stop_by_pattern(pgrep_pattern: str) -> bool:
     return True
 
 
+def _unmount_stale_qgc_mounts() -> None:
+    """Unmount leftover AppImage FUSE mounts from dead QGC instances.
+
+    SIGKILLed AppImages never unmount; the dirs pile up in /tmp. Only
+    unmount (never touch live mounts — fusermount refuses busy ones), then
+    remove the empty leftover dirs. qgc-owned mounts need the setpriv
+    fallback since root cannot traverse them.
+    """
+    for m in sorted(Path("/tmp").glob(".mount_QGroun*")):
+        r = subprocess.run(["fusermount", "-u", str(m)],
+                           capture_output=True)
+        if r.returncode != 0:
+            subprocess.run(
+                ["setpriv", "--reuid", "qgc", "--regid", "qgc",
+                 "--init-groups", "fusermount", "-u", str(m)],
+                capture_output=True)
+        try:
+            if m.is_dir() and not any(m.iterdir()):
+                m.rmdir()
+        except OSError:
+            pass
+
+
+def clear_qgc_slot(qgc_pattern: str, timeout: float = 10.0) -> None:
+    """Ensure no QGC survives before a (re)start.
+
+    The AppImage forks (AppRun sh + re-exec'd binary) and kill -9 cleanups
+    orphan them holding the single-instance lock, so every new instance
+    shows the 'second instance' dialog. Kill by pattern (binary AND the
+    AppRun wrapper, whose cmdline lacks 'QGroundControl'), wait until
+    pgrep is clear, remove stale lock artifacts, then unmount stale
+    FUSE mounts.
+    """
+    stop_by_pattern(qgc_pattern)
+    stop_by_pattern(r"mount_QGroun.*/AppRun")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not find_pids(qgc_pattern) and not find_pids(r"mount_QGroun.*/AppRun"):
+            break
+        time.sleep(0.5)
+    # Stale single-instance locks: QGC's RunGuard uses QSharedMemory +
+    # QSystemSemaphore backed by /tmp/qipc_* files on this system. SIGKILLed
+    # (esp. early root-run) instances never unlink them, and root-owned
+    # 0640 files block the qgc user forever -> permanent 'second instance'
+    # dialog. Safe to remove here: no QGC process is alive at this point.
+    for lock in sorted(Path("/tmp").glob("qipc_*")):
+        try:
+            lock.unlink()
+            log_status(f"removed stale QGC lock {lock}")
+        except OSError:
+            pass
+    _unmount_stale_qgc_mounts()
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -389,6 +443,12 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
     qgc_env = os.environ.copy()
     qgc_env["DISPLAY"] = args.display
     qgc_env["QT_QUICK_CONTROLS_STYLE"] = "Default"
+    # Qt/QGC resolve the single-instance socket and D-Bus session socket
+    # under XDG_RUNTIME_DIR. The supervisor runs as root (XDG_RUNTIME_DIR=
+    # /run/user/0, root-owned 0700), which the qgc user cannot write — lock
+    # creation then fails and QGC misreports it as "a second instance is
+    # already running". Point it at the qgc-owned runtime dir instead.
+    qgc_env["XDG_RUNTIME_DIR"] = "/tmp/runtime-qgc"
     # QGC refuses to start as root ("You are running QGroundControl as
     # root... QGroundControl will now exit"), so drop privileges to a
     # dedicated unprivileged user via setpriv (root-only invocation, which
@@ -504,6 +564,11 @@ def run_supervisor(args: argparse.Namespace, specs: list[ProcessSpec]) -> int:
             clip = find_qgc_clip(args.display)
             if clip and '-clip' not in spec.argv:
                 spec.argv = spec.argv + ['-clip', clip]
+        if spec.name == 'qgroundcontrol':
+            # A stale/orphaned QGC (AppImage forks survive kills) holds the
+            # single-instance lock and turns every new start into the
+            # 'second instance' dialog — clear the slot first.
+            clear_qgc_slot(spec.pgrep_pattern)
         try:
             procs[spec.name] = spawn_logged(spec)
             log_status(f"{spec.name}: started (log: {log_path_for(spec)})")
@@ -531,6 +596,10 @@ def run_supervisor(args: argparse.Namespace, specs: list[ProcessSpec]) -> int:
                 statuses.append(f"{spec.name}=dead(give-up)")
                 continue
             restarts[spec.name] += 1
+            if spec.name == 'qgroundcontrol':
+                # Same orphan cleanup as initial start: never stack a new
+                # QGC on top of a half-dead one holding the lock.
+                clear_qgc_slot(spec.pgrep_pattern)
             try:
                 procs[spec.name] = spawn_logged(spec)
                 statuses.append(
