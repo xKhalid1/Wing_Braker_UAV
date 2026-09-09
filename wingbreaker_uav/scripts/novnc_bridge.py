@@ -389,6 +389,16 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
     qgc_env = os.environ.copy()
     qgc_env["DISPLAY"] = args.display
     qgc_env["QT_QUICK_CONTROLS_STYLE"] = "Default"
+    # QGC refuses to start as root ("You are running QGroundControl as
+    # root... QGroundControl will now exit"), so drop privileges to a
+    # dedicated unprivileged user via setpriv (root-only invocation, which
+    # the supervisor already is).
+    QGC_USER = "qgc"
+    qgc_env["HOME"] = f"/home/{QGC_USER}"
+    qgc_cmd = [
+        "setpriv", "--reuid", QGC_USER, "--regid", QGC_USER,
+        "--init-groups", str(args.qgc_path),
+    ]
     web_dir_arg = str(novnc_web_dir) if novnc_web_dir is not None else ""
     return [
         ProcessSpec(
@@ -401,7 +411,9 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
             pgrep_pattern=r"[Qq][Gg]round[Cc]ontrol",
             # Qt -geometry fills the 1920x1080 Xvfb desktop; without it QGC
             # opens as a small window in the corner (black desktop around it).
-            argv=[str(args.qgc_path), "-geometry", "1920x1080+0+0"],
+            # QGC runs as an unprivileged user (see QGC_USER above) because
+            # the AppImage hard-exits when euid is root.
+            argv=qgc_cmd + ["-geometry", "1920x1080+0+0"],
             env=qgc_env,
         ),
         ProcessSpec(

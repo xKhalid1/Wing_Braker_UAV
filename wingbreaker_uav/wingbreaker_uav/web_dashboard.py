@@ -452,8 +452,11 @@ header h1 span { color: var(--danger); font-weight: 700; }
 #flag.ok { color: var(--success); border-color: rgba(52,211,153,0.4); background: rgba(52,211,153,0.07); box-shadow: var(--glow-success); }
 #flag.fail { color: var(--danger); border-color: rgba(248,113,113,0.4); background: rgba(248,113,113,0.07); box-shadow: var(--glow-danger); }
 
-#camera-wrap { position: relative; flex: 1; min-height: 16rem; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: flex; align-items: center; justify-content: center; }
-#camera-img { width: 100%; height: 100%; min-height: 16rem; display: block; object-fit: contain; background: var(--bg-2); }
+#camera-wrap { position: relative; flex: 1 1 auto; max-height: 30rem; min-height: 16rem; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+/* Render each feed at its natural aspect, centered: RGB is 16:9, thermal is
+   5:4 — stretching both to fill the box letterboxes the thermal. Natural
+   size capped by the box avoids distortion and dead space for both. */
+#camera-img { width: auto; height: auto; max-width: 100%; max-height: 100%; min-height: 0; display: block; object-fit: contain; background: var(--bg-2); }
 #camera-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.5rem; color: var(--text-muted); pointer-events: none; background: rgba(9,11,16,0.55); transition: opacity 0.3s; }
 #camera-overlay.hidden { opacity: 0; }
 .live-badge {
@@ -547,7 +550,7 @@ header h1 span { color: var(--danger); font-weight: 700; }
   </section>
 
   <section class="panel" id="panel-camera">
-    <h2>Onboard Camera <button class="tab" id="thermal-toggle" title="Toggle the gimbal FLIR thermal feed (320x256 @10 Hz)">Thermal: off</button></h2>
+    <h2>Onboard Camera <button class="tab" id="thermal-toggle" title="Toggle the gimbal FLIR thermal feed (640x512 @30 Hz)">Thermal: off</button></h2>
     <div id="camera-wrap">
       <img id="camera-img" src="/camera.mjpeg" alt="Live camera" onload="document.getElementById('camera-overlay').classList.add('hidden')">
       <svg id="camera-svg" class="camera-svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
@@ -1378,8 +1381,10 @@ class WebDashboard(Node):
     # ------------------------------------------------------------------
 
     def _camera_broadcast_loop(self):
+        # VM-grade encode: camera sensor runs at 30 Hz, so serve the full
+        # rate at a higher resolution/quality than the laptop-era 24 FPS/640.
         while not self._shutting_down:
-            time.sleep(0.04)  # ~24 FPS (camera sensor runs at 30 Hz)
+            time.sleep(1.0 / 30.0)  # ~30 FPS (matches the camera sensor)
             with self._latest_image_lock:
                 msg = self._latest_image
             if msg is None:
@@ -1387,10 +1392,10 @@ class WebDashboard(Node):
             try:
                 img = self._bridge.imgmsg_to_cv2(msg, desired_encoding="bgr8")
                 h, w = img.shape[:2]
-                if w > 640:
-                    scale = 640 / w
-                    img = cv2.resize(img, (640, int(h * scale)), interpolation=cv2.INTER_AREA)
-                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if w > 960:
+                    scale = 960 / w
+                    img = cv2.resize(img, (960, int(h * scale)), interpolation=cv2.INTER_AREA)
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 if not ok:
                     continue
                 frame = buf.tobytes()
@@ -1409,8 +1414,8 @@ class WebDashboard(Node):
                 self._close_camera_client(client)
 
     def _thermal_broadcast_loop(self):
-        # Thermal feed is 10 Hz; encode lazily and only while someone watches
-        # to keep idle cost at zero.
+        # Thermal feed is 30 Hz (T4 VM); encode lazily and only while someone
+        # watches to keep idle cost at zero.
         # Gain is a FROZEN window in raw sensor units (centi-Kelvin).
         # Per-frame recomputation is what pumped brightness on every view
         # change; a constant ruler makes the same temperature ALWAYS the same
@@ -1419,8 +1424,9 @@ class WebDashboard(Node):
         # 28400 (11 C, cold ground) .. 29200 (19 C); motors at 31500 pin white
         # via the Thermal plugin, out-of-range sky renders black (below).
         t_lo, t_hi = 28400.0, 29200.0
+        last_good_jpeg = None  # hold-last-good so the stream never stalls
         while not self._shutting_down:
-            time.sleep(0.1)
+            time.sleep(1.0 / 30.0)  # ~30 FPS (matches the thermal sensor)
             with self._thermal_clients_lock:
                 watching = bool(self._thermal_clients)
             if not watching:
@@ -1436,31 +1442,41 @@ class WebDashboard(Node):
                 raw = self._bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
                 gray = np.asarray(raw, dtype=np.float32)
                 # Degenerate-frame guard: the headless renderer intermittently
-                # emits bit-exact uniform frames (verified: min==max==28670 in
-                # 56% of frames under load). A <50-unit span over an 80-degree
-                # night view is physically impossible — skip the frame and
-                # hold the last good one instead of serving flat gray.
+                # emits bit-exact uniform frames (min==max). A <20-unit span
+                # over an 80-degree night view is physically impossible —
+                # skip the frame. (Loosened from 50: the T4 VM renderer plus
+                # the 640x512 feed mostly delivers real low-contrast frames
+                # that used to be dropped, which stuttered the stream.)
                 valid = gray[gray < 65000.0]
-                if valid.size < 100 or (float(valid.max()) - float(valid.min())) < 50.0:
-                    continue
-                # White-hot grayscale (reference look): hot = white, cold = dark,
-                # low-contrast washed presentation — compress to [40, 217] so
-                # the scene never hits pure black/white like the reference.
-                # Out-of-range sky (sensor max) is forced to the window floor
-                # (dark): empty sky must read dark so a hot drone against it
-                # pops white instead of drowning in a white sky.
-                gray = np.where(gray >= 65000.0, t_lo, gray)
-                norm = ((gray - t_lo) / (t_hi - t_lo) * 255.0).clip(0, 255)
-                norm = (norm * 0.70 + 40.0).clip(0, 255).astype("uint8")
-                img = norm  # white-hot grayscale: single channel, hot = white
-                h, w = img.shape[:2]
-                if w > 640:
-                    scale = 640 / w
-                    img = cv2.resize(img, (640, int(h * scale)), interpolation=cv2.INTER_AREA)
-                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
-                if not ok:
-                    continue
-                frame = buf.tobytes()
+                if valid.size < 100 or (float(valid.max()) - float(valid.min())) < 20.0:
+                    # Flat frame: hold the last good one instead of serving
+                    # flat gray AND instead of going silent (silence = the
+                    # browser stutters). Re-serve the cached JPEG so the
+                    # MJPEG stream keeps a steady cadence.
+                    if last_good_jpeg is not None:
+                        frame = last_good_jpeg
+                    else:
+                        continue
+                else:
+                    # White-hot grayscale (reference look): hot = white, cold = dark,
+                    # low-contrast washed presentation — compress to [40, 217] so
+                    # the scene never hits pure black/white like the reference.
+                    # Out-of-range sky (sensor max) is forced to the window floor
+                    # (dark): empty sky must read dark so a hot drone against it
+                    # pops white instead of drowning in a white sky.
+                    gray = np.where(gray >= 65000.0, t_lo, gray)
+                    norm = ((gray - t_lo) / (t_hi - t_lo) * 255.0).clip(0, 255)
+                    norm = (norm * 0.70 + 40.0).clip(0, 255).astype("uint8")
+                    img = norm  # white-hot grayscale: single channel, hot = white
+                    h, w = img.shape[:2]
+                    if w > 960:
+                        scale = 960 / w
+                        img = cv2.resize(img, (960, int(h * scale)), interpolation=cv2.INTER_AREA)
+                    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if not ok:
+                        continue
+                    frame = buf.tobytes()
+                    last_good_jpeg = frame
             except Exception as e:
                 self.get_logger().warning(f"Thermal encode error: {e}")
                 continue

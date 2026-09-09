@@ -20,7 +20,7 @@ detector:
     laser_min_m: 2.0              # ignore returns closer than this (own airframe)
     night_mode: true              # true -> CLAHE+gamma enhance each inference frame
     night_clahe_clip: 2.5         # CLAHE clip limit for night enhancement
-    frame_stride: 8               # YOLO every Nth camera frame (30Hz/8 ~= 4 inf/s, ~25% cheaper than 6)
+    frame_stride: 2               # YOLO every Nth camera frame (30Hz/2 = 15 inf/s on the T4 GPU)
 
 tracker_node:
   ros__parameters:
@@ -57,7 +57,7 @@ brain:
 flight_node:
   ros__parameters:
     system_address: "udpin://0.0.0.0:14540"
-    status_rate_hz: 2.0
+    status_rate_hz: 5.0
     arrival_radius_m: 100.0     # FW L1 loiter cannot converge tighter
 
 safety_node:

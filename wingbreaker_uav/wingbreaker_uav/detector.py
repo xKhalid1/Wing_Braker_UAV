@@ -36,9 +36,9 @@ from sensor_msgs.msg import Image, LaserScan
 
 try:
     import torch
-    # Cap CPU inference threads: unlimited torch threads starve the Gazebo
-    # renderer and PX4 (detector showed ~300% CPU in top).
-    torch.set_num_threads(2)
+    # Cap CPU inference threads: leave headroom for the Gazebo renderer and
+    # PX4, but this is an 8-vCPU VM so 4 beats the 2-thread laptop cap.
+    torch.set_num_threads(4)
 except ImportError:
     pass
 
@@ -77,6 +77,7 @@ class Detector(Node):
         self.bridge = CvBridge()
         self.vehicle_status = None     # latest VehicleStatus
         self.model = None
+        self.infer_device = 'cpu'
         self._frame_count = 0
         self._laser_range = -1.0       # latest valid central-beam range (m)
         self._laser_stamp = 0.0
@@ -107,11 +108,26 @@ class Detector(Node):
                 % (self.model_path, self.camera_topic))
 
     # ---------- helpers ----------
+    def _infer_device(self) -> str:
+        """Prefer the NVIDIA GPU (Tesla T4 on this VM); fall back to CPU."""
+        try:
+            import torch
+            if torch.cuda.is_available():
+                return 'cuda:0'
+        except Exception:      # noqa: BLE001
+            pass
+        return 'cpu'
+
     def _load_model(self):
         from ultralytics import YOLO
         try:
             self.model = YOLO(self.model_path)
-            self.get_logger().info('YOLO model loaded: %s' % self.model_path)
+            self.infer_device = self._infer_device()
+            if self.infer_device.startswith('cuda'):
+                self.model.to(self.infer_device)
+            self.get_logger().info(
+                'YOLO model loaded: %s on %s'
+                % (self.model_path, self.infer_device))
         except Exception as e:      # noqa: BLE001
             self.get_logger().error('Failed to load YOLO model: %s' % e)
 
@@ -210,7 +226,8 @@ class Detector(Node):
 
         infer_frame = self._night_enhance(frame) if self.night_mode else frame
         results = self.model.predict(infer_frame, verbose=False,
-                                     conf=self.conf_threshold)
+                                     conf=self.conf_threshold,
+                                     device=self.infer_device)
         boxes = results[0].boxes
         if boxes is None or len(boxes) == 0:
             return

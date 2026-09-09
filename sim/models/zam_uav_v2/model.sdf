@@ -761,22 +761,19 @@
         Detector reads the MIDDLE beam = the forward ray. -->
       <!-- Real FLIR: thermal_camera renders scene heat (sky cold, ground /
         airframe / intruder warm) — an actual thermal feed, not a colormap
-        trick. Boson-class 320x256 @10 Hz: authentic resolution AND cheap
-        (1/9th the pixels of the RGB camera). Rides the gimbal with the RGB
-        lens + laser, so all three views stay aligned on the target.
+        trick. 640x512 @30 Hz on the T4 VM (laptop baseline was Boson-class
+        320x256 @10 Hz). Rides the gimbal with the RGB lens + laser, so all
+        three views stay aligned on the target.
         NOTE: detection still runs on RGB (a thermal YOLO needs thermal-
         trained weights); thermal is the operator/visual track feed. -->
-      <!-- update_rate 10 Hz: the dashboard's degenerate-frame guard makes
-        renderer skips harmless (holds last good frame), so take the fresher
-        feed. If CPU strain returns, drop back to 5. -->
       <sensor name="thermal" type="thermal_camera">
         <camera>
           <!-- 1.4 rad (~80 deg): overlaps the RGB gimbal view so a tracked
             intruder lands in-frame; 0.9 left it staring past the target. -->
           <horizontal_fov>1.4</horizontal_fov>
           <image>
-            <width>320</width>
-            <height>256</height>
+            <width>640</width>
+            <height>512</height>
             <format>R8G8B8</format>
           </image>
           <clip>
@@ -785,7 +782,7 @@
           </clip>
         </camera>
         <always_on>1</always_on>
-        <update_rate>10</update_rate>
+        <update_rate>30</update_rate>
         <visualize>false</visualize>
       </sensor>
       <sensor name="laser" type="gpu_lidar">
@@ -806,7 +803,7 @@
           </range>
         </ray>
         <always_on>1</always_on>
-        <update_rate>10</update_rate>
+        <update_rate>30</update_rate>
         <visualize>false</visualize>
       </sensor>
     </link>
