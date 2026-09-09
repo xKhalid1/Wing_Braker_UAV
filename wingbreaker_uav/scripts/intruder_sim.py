@@ -38,8 +38,16 @@ def wait_for_world(world, timeout_s=120):
 
 
 def find_model_sdf():
-    """Locate intruder_x500/model.sdf - works from source tree and install."""
+    """Locate intruder_x500/model.sdf - works from source tree and install.
+
+    The REMASTERED checkout is authoritative (it carries the heat-signature
+    visuals + Thermal plugin). The legacy ~/UAV_Project fallback stays last
+    so old checkouts still run — but it must NEVER shadow the remastered
+    copy (that silently drops all model edits, as happened before).
+    """
     candidates = [
+        os.path.expanduser(
+            '~/UAV_PROJECT_REMASTERED/sim/models/intruder_x500/model.sdf'),
         os.path.join(os.path.dirname(os.path.abspath(__file__)),
                      '..', '..', 'sim', 'models', 'intruder_x500',
                      'model.sdf'),
@@ -49,6 +57,7 @@ def find_model_sdf():
     for c in candidates:
         c = os.path.abspath(c)
         if os.path.isfile(c):
+            print('intruder model.sdf: %s' % c, flush=True)
             return c
     print('model.sdf not found, tried:\n  ' + '\n  '.join(candidates),
           file=sys.stderr)

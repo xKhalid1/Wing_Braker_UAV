@@ -282,6 +282,14 @@ class PiBridge(Node):
             m.roi.width = max(0, w)
             m.roi.height = max(0, h)
             m.roi.do_rectify = False
+            # Pi has no laser: mark range unknown so fusion falls back.
+            try:
+                m.range_m = -1.0
+                m.bearing_deg = -1.0
+                m.laser_locked = False
+                m.night_mode = False
+            except AttributeError:
+                pass  # old interface definition
             self._detection_pub.publish(m)
             self.get_logger().info(
                 'PI_DETECTION [%s] conf=%.2f [%s] box=(%d,%d,%d,%d) gps=(%.5f,%.5f)'

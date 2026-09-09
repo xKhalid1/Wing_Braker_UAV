@@ -12,12 +12,19 @@ Two modes (config-driven):
 Pixel -> GPS estimate (real mode):
   The camera looks along the vehicle nose. The horizontal pixel offset of the
   detection center maps to a bearing offset via the camera HFOV; the target is
-  then placed at `assume_range_m` along that bearing from the vehicle's own
-  GPS position. Altitude is assumed equal to the vehicle's relative altitude.
-  This is deliberately simple - refine later with depth or telemetry fusion.
+  then placed along that bearing from the vehicle's own GPS position at the
+  LASER-measured slant range when fresh (laser_locked=True), otherwise at
+  `assume_range_m`. Altitude tracks the vehicle's relative altitude, nudged by
+  the detection's vertical pixel offset scaled by the measured/assumed range,
+  so the reported GPS + altitude reflect the true distance.
+Night mode (`night_mode: true`): frames are enhanced with CLAHE on the L
+  channel + mild gamma before YOLO, and the onboard IR illuminator model
+  (see sim/models/zam_uav_v2) lights the scene. Optimized: enhancement runs
+  only on the strided inference frames, not on the 30 Hz stream.
 """
 
 import math
+import time
 
 import cv2
 import numpy as np
@@ -25,7 +32,15 @@ import rclpy
 from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, LaserScan
+
+try:
+    import torch
+    # Cap CPU inference threads: unlimited torch threads starve the Gazebo
+    # renderer and PX4 (detector showed ~300% CPU in top).
+    torch.set_num_threads(2)
+except ImportError:
+    pass
 
 from wingbreaker_interfaces.msg import IntruderDetection, VehicleStatus
 
@@ -50,18 +65,32 @@ class Detector(Node):
         self.sim_base_lon = float(p('sim_base_lon').value)
         self.assume_range_m = float(p('assume_range_m').value)
         self.hfov_rad = math.radians(float(p('hfov_deg').value))
+        self.vfov_rad = math.radians(float(p('vfov_deg').value))
+        self.laser_topic = str(p('laser_topic').value)
+        self.laser_timeout_s = float(p('laser_timeout_s').value)
+        self.laser_min_m = float(p('laser_min_m').value)
+        self.night_mode = bool(p('night_mode').value)
+        self.night_clahe_clip = float(p('night_clahe_clip').value)
+        self.frame_stride = int(p('frame_stride').value)
 
         # ---- state ----
         self.bridge = CvBridge()
         self.vehicle_status = None     # latest VehicleStatus
         self.model = None
-        self.frame_stride = 3          # run YOLO every Nth frame
         self._frame_count = 0
+        self._laser_range = -1.0       # latest valid central-beam range (m)
+        self._laser_stamp = 0.0
+        self._clahe = None
 
         # ---- IO ----
         self.status_sub = self.create_subscription(
             VehicleStatus, 'vehicle_status', self._on_status, 10)
         self.pub = self.create_publisher(IntruderDetection, 'detections', 10)
+        # Optimized single-beam laser: LaserScan with 1 sample; take the
+        # central valid beam. Missing bridge -> range stays -1 (assume_range).
+        self.laser_sub = self.create_subscription(
+            LaserScan, self.laser_topic, self._on_laser,
+            qos_profile_sensor_data)
 
         if self.use_simulated:
             self.timer = self.create_timer(self.sim_interval, self._scan_sim)
@@ -89,18 +118,76 @@ class Detector(Node):
     def _on_status(self, msg):
         self.vehicle_status = msg
 
-    def _estimate_gps(self, bbox_center_x, image_width):
-        """Map a pixel x-coordinate to an estimated target lat/lon."""
+    def _on_laser(self, msg):
+        """Latch the central valid beam of the optimized 1-beam laser."""
+        try:
+            ranges = list(msg.ranges)
+        except Exception:  # noqa: BLE001
+            return
+        if not ranges:
+            return
+        # Central beam (single-beam sensor => index 0); ignore inf/nan and
+        # anything below the sensor minimum (propwash / own airframe).
+        mid = ranges[len(ranges) // 2]
+        if mid is None or mid != mid:  # NaN
+            return
+        if not (self.laser_min_m <= float(mid) <= float(msg.range_max)):
+            return
+        self._laser_range = float(mid)
+        self._laser_stamp = time.time()
+
+    def _laser_now(self):
+        """Fresh laser range or -1 when stale/absent."""
+        if self._laser_range < 0:
+            return -1.0
+        if (time.time() - self._laser_stamp) > self.laser_timeout_s:
+            return -1.0
+        return float(self._laser_range)
+
+    def _night_enhance(self, frame):
+        """CLAHE (L channel) + mild gamma. Only used on inference frames."""
+        if self._clahe is None:
+            self._clahe = cv2.createCLAHE(
+                clipLimit=self.night_clahe_clip, tileGridSize=(8, 8))
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+        l, a, b = cv2.split(lab)
+        l = self._clahe.apply(l)
+        frame = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
+        # gamma 1.4-ish lift for shadows (LUT = cheap, no per-pixel python)
+        gamma = 0.7
+        lut = np.array([((i / 255.0) ** gamma) * 255
+                        for i in range(256)]).astype('uint8')
+        return cv2.LUT(frame, lut)
+
+    def _estimate_gps(self, cx, cy, image_w, image_h):
+        """Map a pixel detection to lat/lon/alt/bearing/range.
+
+        Returns (lat, lon, alt, bearing_deg, range_m, laser_locked) or None.
+        Range prefers the fresh laser slant range; altitude reflects the
+        vertical pixel offset scaled by that range so GPS+alt track distance.
+        """
         st = self.vehicle_status
         if st is None or not st.connected:
             return None
-        nx = (bbox_center_x / float(image_width) - 0.5) * 2.0
+        nx = (cx / float(image_w) - 0.5) * 2.0
+        ny = (cy / float(image_h) - 0.5) * 2.0
         bearing_offset = math.degrees(math.atan(nx * math.tan(self.hfov_rad / 2)))
         heading = st.heading_deg if st.heading_deg else 0.0
         bearing = (heading + bearing_offset) % 360.0
+        laser = self._laser_now()
+        laser_locked = laser >= 0.0
+        slant = laser if laser_locked else self.assume_range_m
+        # Ground-plane projection of the slant range (level-flight approx).
+        elev_offset = math.degrees(math.atan(ny * math.tan(self.vfov_rad / 2)))
+        ground_range = max(1.0, slant * math.cos(math.radians(elev_offset)))
         lat, lon = self._destination(st.latitude_deg, st.longitude_deg,
-                                     bearing, self.assume_range_m)
-        return lat, lon
+                                     bearing, ground_range)
+        own_alt = float(st.relative_altitude_m)
+        # Reflect distance in altitude: target sits below/above the nose by
+        # the vertical pixel offset scaled by slant range (pinhole approx).
+        alt = own_alt - slant * math.tan(math.radians(elev_offset))
+        alt = max(0.0, alt)
+        return lat, lon, alt, bearing, float(slant), bool(laser_locked)
 
     @staticmethod
     def _destination(lat_deg, lon_deg, bearing_deg, range_m):
@@ -121,7 +208,8 @@ class Detector(Node):
             self.get_logger().warn('cv_bridge failed: %s' % e)
             return
 
-        results = self.model.predict(frame, verbose=False,
+        infer_frame = self._night_enhance(frame) if self.night_mode else frame
+        results = self.model.predict(infer_frame, verbose=False,
                                      conf=self.conf_threshold)
         boxes = results[0].boxes
         if boxes is None or len(boxes) == 0:
@@ -143,15 +231,16 @@ class Detector(Node):
         box, conf, cls_name = best
         x1, y1, x2, y2 = [float(v) for v in box.xyxy[0]]
         cx = (x1 + x2) / 2.0
-        est = self._estimate_gps(cx, frame.shape[1])
+        cy = (y1 + y2) / 2.0
+        est = self._estimate_gps(cx, cy, frame.shape[1], frame.shape[0])
         if est is None:
             self.get_logger().warn(
                 'Detection seen but no vehicle_status yet - skipping')
             return
-        lat, lon = est
-        st = self.vehicle_status
-        alt = float(st.relative_altitude_m) if st is not None else 0.0
-        self._publish(lat, lon, alt, conf, cls_name, x1, y1, x2, y2)
+        lat, lon, alt, bearing, slant, locked = est
+        self._publish(lat, lon, alt, conf, cls_name, x1, y1, x2, y2,
+                      range_m=slant, bearing_deg=bearing,
+                      laser_locked=locked)
 
     # ---------- simulated path ----------
     def _scan_sim(self):
@@ -162,7 +251,8 @@ class Detector(Node):
 
     # ---------- shared ----------
     def _publish(self, lat, lon, alt, conf, label, x1=0.0, y1=0.0,
-                 x2=0.0, y2=0.0):
+                 x2=0.0, y2=0.0, range_m=-1.0, bearing_deg=-1.0,
+                 laser_locked=False):
         m = IntruderDetection()
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = 'detector'
@@ -179,11 +269,18 @@ class Detector(Node):
         m.roi.width = int(round(max(0.0, x2 - x1)))
         m.roi.height = int(round(max(0.0, y2 - y1)))
         m.roi.do_rectify = False
+        m.range_m = float(range_m)
+        m.bearing_deg = float(bearing_deg)
+        m.laser_locked = bool(laser_locked)
+        m.night_mode = bool(self.night_mode)
         self.pub.publish(m)
         self.get_logger().info(
-            'INTRUDER [%s] at (%.5f, %.5f) conf=%.2f [%s] box=(%d,%d,%d,%d)'
-            % (label, lat, lon, conf, m.threat_level,
-               m.roi.x_offset, m.roi.y_offset, m.roi.width, m.roi.height))
+            'INTRUDER [%s] at (%.5f, %.5f alt %.1f) conf=%.2f [%s] '
+            'range=%.1fm%s bearing=%.0f box=(%d,%d,%d,%d)%s'
+            % (label, lat, lon, alt, conf, m.threat_level, range_m,
+               ' LASER' if laser_locked else '', bearing_deg,
+               m.roi.x_offset, m.roi.y_offset, m.roi.width, m.roi.height,
+               ' NIGHT' if self.night_mode else ''))
 
 
 def main(args=None):

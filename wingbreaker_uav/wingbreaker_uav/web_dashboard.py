@@ -14,6 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
+import numpy as np
 from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -79,7 +80,9 @@ class _MjpegClient:
     """One browser tab connected to /camera.mjpeg."""
 
     def __init__(self):
-        self.queue = queue.Queue(maxsize=5)
+        # Only the freshest frame matters - a deep queue makes the browser
+        # play stale frames back-to-back (visible lag). Drop-oldest instead.
+        self.queue = queue.Queue(maxsize=1)
         self.closed = False
 
     def put(self, frame):
@@ -87,10 +90,14 @@ class _MjpegClient:
             return False
         try:
             self.queue.put_nowait(frame)
-            return True
         except queue.Full:
-            self.closed = True
-            return False
+            # Backlog: discard the stale frame, keep streaming.
+            try:
+                self.queue.get_nowait()
+                self.queue.put_nowait(frame)
+            except (queue.Empty, queue.Full):
+                pass
+        return True
 
 
 DASHBOARD_HTML = """<!DOCTYPE html>
@@ -281,20 +288,26 @@ header h1 span { color: var(--danger); font-weight: 700; }
 
 #approval-body { display: flex; flex-direction: column; gap: 0.75rem; }
 #approval-text { font-size: 0.8125rem; color: var(--text-muted); }
-.btn-approve {
+.approval-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.625rem; }
+.btn-approve, .btn-deny, .btn-auto {
   width: 100%;
-  padding: 1.125rem 1rem;
+  min-width: 0;
+  padding: 1.125rem 0.5rem;
+  border-radius: 0.625rem;
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  white-space: normal;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s, transform 0.1s;
+}
+.btn-approve {
   background: linear-gradient(135deg, rgba(52,211,153,0.22), rgba(16,185,129,0.30));
   border: 2px solid rgba(52,211,153,0.75);
   color: #6ee7b7;
-  border-radius: 0.625rem;
-  font-family: var(--font-sans);
-  font-size: 1rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-  cursor: pointer;
-  transition: background 0.2s, box-shadow 0.2s, transform 0.1s;
   box-shadow: 0 0 0 1px rgba(52,211,153,0.25), 0 0 18px rgba(52,211,153,0.35), inset 0 1px 0 rgba(255,255,255,0.06);
   animation: btn-approve-pulse 1.6s ease-in-out infinite;
 }
@@ -303,8 +316,30 @@ header h1 span { color: var(--danger); font-weight: 700; }
   box-shadow: 0 0 0 1px rgba(52,211,153,0.45), 0 0 28px rgba(52,211,153,0.65), inset 0 1px 0 rgba(255,255,255,0.10);
   color: #a7f3d0;
 }
-.btn-approve:active:not(:disabled) { transform: translateY(1px); }
-.btn-approve:disabled { opacity: 0.5; cursor: wait; animation: none; box-shadow: none; }
+.btn-deny {
+  background: linear-gradient(135deg, rgba(248,113,113,0.18), rgba(220,38,38,0.28));
+  border: 2px solid rgba(248,113,113,0.70);
+  color: #fca5a5;
+  box-shadow: 0 0 0 1px rgba(248,113,113,0.22), inset 0 1px 0 rgba(255,255,255,0.06);
+}
+.btn-deny:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(248,113,113,0.30), rgba(220,38,38,0.42));
+  box-shadow: 0 0 0 1px rgba(248,113,113,0.40), 0 0 20px rgba(248,113,113,0.45), inset 0 1px 0 rgba(255,255,255,0.10);
+  color: #fecaca;
+}
+.btn-auto {
+  background: linear-gradient(135deg, rgba(251,191,36,0.18), rgba(217,119,6,0.28));
+  border: 2px solid rgba(251,191,36,0.70);
+  color: #fcd34d;
+  box-shadow: 0 0 0 1px rgba(251,191,36,0.22), inset 0 1px 0 rgba(255,255,255,0.06);
+}
+.btn-auto:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(251,191,36,0.30), rgba(217,119,6,0.42));
+  box-shadow: 0 0 0 1px rgba(251,191,36,0.40), 0 0 20px rgba(251,191,36,0.45), inset 0 1px 0 rgba(255,255,255,0.10);
+  color: #fde68a;
+}
+.btn-approve:active:not(:disabled), .btn-deny:active:not(:disabled), .btn-auto:active:not(:disabled) { transform: translateY(1px); }
+.btn-approve:disabled, .btn-deny:disabled, .btn-auto:disabled { opacity: 0.5; cursor: wait; animation: none; box-shadow: none; }
 @keyframes btn-approve-pulse {
   0%, 100% { box-shadow: 0 0 0 1px rgba(52,211,153,0.25), 0 0 14px rgba(52,211,153,0.30), inset 0 1px 0 rgba(255,255,255,0.06); }
   50%      { box-shadow: 0 0 0 2px rgba(52,211,153,0.45), 0 0 28px rgba(52,211,153,0.70), inset 0 1px 0 rgba(255,255,255,0.10); }
@@ -512,7 +547,7 @@ header h1 span { color: var(--danger); font-weight: 700; }
   </section>
 
   <section class="panel" id="panel-camera">
-    <h2>Onboard Camera</h2>
+    <h2>Onboard Camera <button class="tab" id="thermal-toggle" title="Toggle the gimbal FLIR thermal feed (320x256 @10 Hz)">Thermal: off</button></h2>
     <div id="camera-wrap">
       <img id="camera-img" src="/camera.mjpeg" alt="Live camera" onload="document.getElementById('camera-overlay').classList.add('hidden')">
       <svg id="camera-svg" class="camera-svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
@@ -531,7 +566,11 @@ header h1 span { color: var(--danger); font-weight: 700; }
     <div id="approval-body">
       <div class="approve-banner">Decision Required &middot; Authorize Interception</div>
       <div id="approval-text">Intruder locked. Interception is awaiting authorization.</div>
-      <button class="btn-approve" id="approve-btn">Approve Interception</button>
+      <div class="approval-actions">
+        <button class="btn-approve" id="approve-btn">Approve</button>
+        <button class="btn-deny" id="deny-btn">Disapprove</button>
+        <button class="btn-auto" id="auto-btn">Auto Engage</button>
+      </div>
       <div id="approval-status"></div>
     </div>
   </section>
@@ -561,7 +600,7 @@ header h1 span { color: var(--danger); font-weight: 700; }
 </div>
 
 <div id="view-qgc">
-  <iframe id="qgc-frame" src="about:blank" title="QGroundControl via noVNC"></iframe>
+  <iframe id="qgc-frame" src="about:blank" title="QGroundControl via noVNC" allowfullscreen allow="fullscreen"></iframe>
 </div>
 
 <div class="overlay" id="waiting-overlay">
@@ -672,8 +711,9 @@ const QGC_AVAILABLE = __QGC_AVAILABLE__;
   function renderApproval() {
     const show = S.mission.state === 4;
     el('panel-approval').style.display = show ? '' : 'none';
-    const btn = el('approve-btn');
-    btn.disabled = approvePending;
+    ['approve-btn', 'deny-btn', 'auto-btn'].forEach(id => {
+      el(id).disabled = approvePending;
+    });
   }
 
   function renderDetection() {
@@ -686,12 +726,19 @@ const QGC_AVAILABLE = __QGC_AVAILABLE__;
     const lvl = String(d.threat_level || 'UNKNOWN').toUpperCase();
     const cls = lvl === 'HIGH' ? 'high' : lvl === 'MEDIUM' ? 'medium' : lvl === 'LOW' ? 'low' : '';
     const conf = hasValue(d.confidence) ? (d.confidence * 100).toFixed(1) + '%' : '--';
+    const laserTxt = d.laser_locked && hasValue(d.range_m) && d.range_m >= 0
+      ? d.range_m.toFixed(1) + ' m (LOCKED)' : (hasValue(d.range_m) && d.range_m >= 0 ? d.range_m.toFixed(1) + ' m' : 'no lock');
+    const bearingTxt = hasValue(d.bearing_deg) && d.bearing_deg >= 0 ? d.bearing_deg.toFixed(0) + ' deg' : '--';
+    const nightTxt = d.night_mode ? 'ON (CLAHE+IR)' : 'off';
     card.innerHTML =
       '<div class="kv"><span class="k">Threat</span><span class="v"><span class="threat-chip ' + cls + '">' + lvl + '</span></span></div>' +
       '<div class="kv"><span class="k">Confidence</span><span class="v">' + conf + '</span></div>' +
       '<div class="kv"><span class="k">Latitude</span><span class="v">' + fmt(d.latitude, 6) + '</span></div>' +
       '<div class="kv"><span class="k">Longitude</span><span class="v">' + fmt(d.longitude, 6) + '</span></div>' +
       '<div class="kv"><span class="k">Altitude</span><span class="v">' + fmt(d.altitude, 1) + ' m</span></div>' +
+      '<div class="kv"><span class="k">Laser range</span><span class="v">' + laserTxt + '</span></div>' +
+      '<div class="kv"><span class="k">Bearing</span><span class="v">' + bearingTxt + '</span></div>' +
+      '<div class="kv"><span class="k">Night vision</span><span class="v">' + nightTxt + '</span></div>' +
       '<div class="kv"><span class="k">Time</span><span class="v">' + fmtTime(d.timestamp) + '</span></div>';
   }
 
@@ -763,7 +810,6 @@ const QGC_AVAILABLE = __QGC_AVAILABLE__;
       flag.className = 'fail';
     }
     card.innerHTML =
-      '<div class="kv"><span class="k">Location</span><span class="v">' + (r.location || '--') + '</span></div>' +
       '<div class="kv"><span class="k">Approved by</span><span class="v">' + (r.approved_by || '--') + '</span></div>' +
       '<div class="kv"><span class="k">Confidence</span><span class="v">' + (hasValue(r.detection_confidence) ? (r.detection_confidence * 100).toFixed(1) + '%' : '--') + '</span></div>' +
       '<div class="kv"><span class="k">Coordinates</span><span class="v">' + fmt(r.latitude_deg, 6) + ', ' + fmt(r.longitude_deg, 6) + '</span></div>' +
@@ -787,22 +833,35 @@ const QGC_AVAILABLE = __QGC_AVAILABLE__;
     if (nearBottom) wrap.scrollTop = wrap.scrollHeight;
   }
 
-  el('approve-btn').addEventListener('click', async () => {
-    const btn = el('approve-btn');
-    const status = el('approval-status');
-    approvePending = true;
-    btn.disabled = true;
-    status.textContent = 'Requesting authorization...';
-    try {
-      const res = await fetch('/approve', { method: 'POST' });
-      const out = await res.json();
-      status.textContent = out.message || (out.success ? 'Approved.' : 'Request rejected.');
-    } catch (err) {
-      status.textContent = 'Request failed: ' + err;
-    } finally {
-      approvePending = false;
-      btn.disabled = false;
-    }
+  const DECISION_BTNS = ['approve-btn', 'deny-btn', 'auto-btn'];
+  function setDecisionButtons(pending) {
+    approvePending = pending;
+    DECISION_BTNS.forEach(id => { el(id).disabled = pending; });
+  }
+  DECISION_BTNS.forEach(btnId => {
+    el(btnId).addEventListener('click', async () => {
+      const choice = btnId === 'deny-btn' ? 'deny'
+                   : btnId === 'auto-btn' ? 'auto' : 'approve';
+      const status = el('approval-status');
+      setDecisionButtons(true);
+      status.textContent = choice === 'auto'
+        ? 'Engaging and switching to auto mode...'
+        : choice === 'deny' ? 'Rejecting interception...'
+        : 'Requesting authorization...';
+      try {
+        const res = await fetch('/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ choice })
+        });
+        const out = await res.json();
+        status.textContent = out.message || (out.success ? 'Done.' : 'Request rejected.');
+      } catch (err) {
+        status.textContent = 'Request failed: ' + err;
+      } finally {
+        setDecisionButtons(false);
+      }
+    });
   });
 
   // Tabs: dashboard view and optional QGC (noVNC) view.
@@ -814,13 +873,27 @@ const QGC_AVAILABLE = __QGC_AVAILABLE__;
     el('tab-dash').classList.toggle('active', dash);
     el('tab-qgc').classList.toggle('active', !dash);
     if (!dash && !qgcLoaded) {
-      el('qgc-frame').src = 'http://' + window.location.hostname + ':6080/vnc.html?autoconnect=1';
+      el('qgc-frame').src = 'http://' + window.location.hostname + ':6080/vnc.html?autoconnect=1&resize=scale';
       qgcLoaded = true;
     }
   }
   el('tab-dash').addEventListener('click', () => switchView('dash'));
   el('tab-qgc').addEventListener('click', () => switchView('qgc'));
   if (QGC_AVAILABLE) el('tab-qgc').style.display = '';
+
+  // Thermal (FLIR) feed toggle: swaps the camera <img> between raw MJPEG
+  // and the gimbal thermal_camera stream (/thermal.mjpeg, 320x256 @10 Hz).
+  let thermalOn = false;
+  el('thermal-toggle').addEventListener('click', () => {
+    thermalOn = !thermalOn;
+    el('camera-img').src = thermalOn ? '/thermal.mjpeg' : '/camera.mjpeg';
+    el('thermal-toggle').textContent = thermalOn ? 'Thermal: on' : 'Thermal: off';
+    el('thermal-toggle').classList.toggle('active', thermalOn);
+    // Detection boxes are RGB-pixel coordinates (gimbal view). The thermal
+    // feed is a different sensor (FOV + mount), so the box would lie —
+    // hide it on the thermal view rather than mislead.
+    el('camera-svg').style.display = thermalOn ? 'none' : '';
+  });
 
   const es = new EventSource('/events');
   es.onmessage = (e) => {
@@ -838,6 +911,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     """HTTP request handler: serves the dashboard page, streams and approval."""
 
     protocol_version = "HTTP/1.1"
+    # Critical for MJPEG: without TCP_NODELAY, Nagle + delayed-ACK stalls each
+    # frame write by ~40ms, making the stream stutter even at high FPS.
+    disable_nagle_algorithm = True
 
     def log_message(self, format, *args):  # noqa: A002 - stdlib signature
         self.server.dashboard.get_logger().info(f"{self.address_string()} - {format % args}")
@@ -849,6 +925,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_events()
         elif self.path == "/camera.mjpeg":
             self._serve_mjpeg()
+        elif self.path == "/thermal.mjpeg":
+            self._serve_mjpeg(thermal=True)
         elif self.path == "/api/state":
             self._serve_state()
         else:
@@ -883,11 +961,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _serve_approve(self):
         node = self.server.dashboard
+        choice = "approve"
         length = int(self.headers.get("Content-Length") or 0)
         if length > 0:
-            self.rfile.read(length)  # drain request body, if any
-        success, message = node.request_interception_approval()
-        node.get_logger().info(f"Approval request result: success={success} message='{message}'")
+            try:
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                if payload.get("choice") in ("approve", "deny", "auto"):
+                    choice = payload["choice"]
+            except (ValueError, AttributeError):
+                pass  # malformed body -> default approve
+        success, message = node.request_interception_approval(choice)
+        node.get_logger().info(
+            f"Approval request [{choice}] result: success={success} message='{message}'")
         body = json.dumps({"success": success, "message": message}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -938,11 +1023,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     pass
 
-    def _serve_mjpeg(self):
+    def _serve_mjpeg(self, thermal=False):
         node = self.server.dashboard
         client = _MjpegClient()
-        with node._mjpeg_clients_lock:
-            node._mjpeg_clients.append(client)
+        clients = node._thermal_clients if thermal else node._mjpeg_clients
+        lock = node._thermal_clients_lock if thermal else node._mjpeg_clients_lock
+        with lock:
+            clients.append(client)
 
         self.send_response(200)
         self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -976,9 +1063,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     break
         finally:
             client.closed = True
-            with node._mjpeg_clients_lock:
+            with lock:
                 try:
-                    node._mjpeg_clients.remove(client)
+                    clients.remove(client)
                 except ValueError:
                     pass
 
@@ -1038,6 +1125,12 @@ class WebDashboard(Node):
         self._latest_image_lock = threading.Lock()
         self._mjpeg_clients = []
         self._mjpeg_clients_lock = threading.Lock()
+        # FLIR thermal stream (/thermal/image_raw from the gimbal
+        # thermal_camera, 320x256 @10 Hz — always live, day and night).
+        self._latest_thermal = None
+        self._latest_thermal_lock = threading.Lock()
+        self._thermal_clients = []
+        self._thermal_clients_lock = threading.Lock()
 
         self._qgc_cache = {"available": False, "checked_at": 0.0}
         self._qgc_lock = threading.Lock()
@@ -1050,12 +1143,15 @@ class WebDashboard(Node):
         self.create_subscription(InterceptReport, "intercept_reports", self._on_report, 10)
         self.create_subscription(Log, "/rosout", self._on_rosout, 10)
         self.create_subscription(Image, self._camera_topic, self._on_image, qos_profile_sensor_data)
+        self.create_subscription(Image, "/thermal/image_raw", self._on_thermal, qos_profile_sensor_data)
 
         self._intercept_client = self.create_client(RequestInterception, APPROVAL_SERVICE)
 
         self.create_timer(0.5, self._publish_snapshot)
 
-        self._server = DashboardServer(("127.0.0.1", port), DashboardHandler)
+        # Bind all interfaces so the dashboard is reachable from other PCs
+        # on the LAN (http://<this-pc-ip>:8080), not just localhost.
+        self._server = DashboardServer(("0.0.0.0", port), DashboardHandler)
         self._server.dashboard = self
         self._server.daemon_threads = True
         self._server_thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -1063,8 +1159,10 @@ class WebDashboard(Node):
 
         self._camera_thread = threading.Thread(target=self._camera_broadcast_loop, daemon=True)
         self._camera_thread.start()
+        self._thermal_thread = threading.Thread(target=self._thermal_broadcast_loop, daemon=True)
+        self._thermal_thread.start()
 
-        self.get_logger().info(f"Dashboard serving at http://127.0.0.1:{port}/")
+        self.get_logger().info(f"Dashboard serving at http://0.0.0.0:{port}/ (LAN + localhost)")
 
     # ------------------------------------------------------------------
     # ROS callbacks
@@ -1108,6 +1206,11 @@ class WebDashboard(Node):
             "roi_y": int(getattr(roi, 'y_offset', 0)) if roi else 0,
             "roi_w": int(getattr(roi, 'width', 0)) if roi else 0,
             "roi_h": int(getattr(roi, 'height', 0)) if roi else 0,
+            # laser rangefinder fusion + night flag (getattr: old bags)
+            "range_m": float(getattr(msg, 'range_m', -1.0)),
+            "bearing_deg": float(getattr(msg, 'bearing_deg', -1.0)),
+            "laser_locked": bool(getattr(msg, 'laser_locked', False)),
+            "night_mode": bool(getattr(msg, 'night_mode', False)),
         }
         self._state["detection"] = det
         # Record a lock event when the detector classifies the detection at
@@ -1127,7 +1230,6 @@ class WebDashboard(Node):
         rep = {
             "detected": bool(msg.detected),
             "intercepted": bool(msg.intercepted),
-            "location": str(msg.location),
             "latitude_deg": float(msg.latitude_deg),
             "longitude_deg": float(msg.longitude_deg),
             "altitude_m": float(msg.altitude_m),
@@ -1145,6 +1247,10 @@ class WebDashboard(Node):
     def _on_image(self, msg):
         with self._latest_image_lock:
             self._latest_image = msg
+
+    def _on_thermal(self, msg):
+        with self._latest_thermal_lock:
+            self._latest_thermal = msg
 
     def _on_rosout(self, msg):
         stamp = getattr(msg, "stamp", None)
@@ -1166,8 +1272,14 @@ class WebDashboard(Node):
     # Approval service
     # ------------------------------------------------------------------
 
-    def request_interception_approval(self):
-        """Call /request_interception with approve=True approver='human'.
+    def request_interception_approval(self, choice="approve"):
+        """Call /request_interception with the chosen decision.
+
+        choice: "approve" | "deny" | "auto"
+          approve -> engage this target
+          deny    -> release target, resume patrol
+          auto    -> engage now AND switch brain to auto mode (future locks
+                     skip the approval step)
 
         Safe to call from an HTTP handler thread: call_async hands the request
         to the executor, and we poll the future from here without spinning.
@@ -1175,8 +1287,9 @@ class WebDashboard(Node):
         if self._shutting_down:
             return False, "dashboard is shutting down"
         request = RequestInterception.Request()
-        request.approve = True
+        request.approve = choice != "deny"
         request.approver = APPROVER_HUMAN
+        request.mode = "auto" if choice == "auto" else ""
         future = self._intercept_client.call_async(request)
         deadline = time.monotonic() + SERVICE_CALL_TIMEOUT_S
         while not future.done():
@@ -1266,7 +1379,7 @@ class WebDashboard(Node):
 
     def _camera_broadcast_loop(self):
         while not self._shutting_down:
-            time.sleep(0.2)
+            time.sleep(0.04)  # ~24 FPS (camera sensor runs at 30 Hz)
             with self._latest_image_lock:
                 msg = self._latest_image
             if msg is None:
@@ -1295,6 +1408,74 @@ class WebDashboard(Node):
             if not client.put(frame):
                 self._close_camera_client(client)
 
+    def _thermal_broadcast_loop(self):
+        # Thermal feed is 10 Hz; encode lazily and only while someone watches
+        # to keep idle cost at zero.
+        # Gain is a FROZEN window in raw sensor units (centi-Kelvin).
+        # Per-frame recomputation is what pumped brightness on every view
+        # change; a constant ruler makes the same temperature ALWAYS the same
+        # shade, so flashing/photobombing is impossible by construction.
+        # Window hugs the measured night band with real hot content above it:
+        # 28400 (11 C, cold ground) .. 29200 (19 C); motors at 31500 pin white
+        # via the Thermal plugin, out-of-range sky renders black (below).
+        t_lo, t_hi = 28400.0, 29200.0
+        while not self._shutting_down:
+            time.sleep(0.1)
+            with self._thermal_clients_lock:
+                watching = bool(self._thermal_clients)
+            if not watching:
+                continue
+            with self._latest_thermal_lock:
+                msg = self._latest_thermal
+            if msg is None:
+                continue
+            try:
+                # Thermal msgs are mono16 temperatures (~28500 = 285 K), a
+                # ~4 K band over the scene — invisible without auto-gain.
+                # Real-FLIR style: smoothed AGC + ironbow palette.
+                raw = self._bridge.imgmsg_to_cv2(msg, desired_encoding="passthrough")
+                gray = np.asarray(raw, dtype=np.float32)
+                # Degenerate-frame guard: the headless renderer intermittently
+                # emits bit-exact uniform frames (verified: min==max==28670 in
+                # 56% of frames under load). A <50-unit span over an 80-degree
+                # night view is physically impossible — skip the frame and
+                # hold the last good one instead of serving flat gray.
+                valid = gray[gray < 65000.0]
+                if valid.size < 100 or (float(valid.max()) - float(valid.min())) < 50.0:
+                    continue
+                # White-hot grayscale (reference look): hot = white, cold = dark,
+                # low-contrast washed presentation — compress to [40, 217] so
+                # the scene never hits pure black/white like the reference.
+                # Out-of-range sky (sensor max) is forced to the window floor
+                # (dark): empty sky must read dark so a hot drone against it
+                # pops white instead of drowning in a white sky.
+                gray = np.where(gray >= 65000.0, t_lo, gray)
+                norm = ((gray - t_lo) / (t_hi - t_lo) * 255.0).clip(0, 255)
+                norm = (norm * 0.70 + 40.0).clip(0, 255).astype("uint8")
+                img = norm  # white-hot grayscale: single channel, hot = white
+                h, w = img.shape[:2]
+                if w > 640:
+                    scale = 640 / w
+                    img = cv2.resize(img, (640, int(h * scale)), interpolation=cv2.INTER_AREA)
+                ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if not ok:
+                    continue
+                frame = buf.tobytes()
+            except Exception as e:
+                self.get_logger().warning(f"Thermal encode error: {e}")
+                continue
+            if self._shutting_down:
+                return
+            with self._thermal_clients_lock:
+                clients = list(self._thermal_clients)
+            for client in clients:
+                if not client.put(frame):
+                    client.closed = True
+                    try:
+                        self._thermal_clients.remove(client)
+                    except ValueError:
+                        pass
+
     def _close_camera_client(self, client):
         client.closed = True
         with self._mjpeg_clients_lock:
@@ -1314,6 +1495,11 @@ class WebDashboard(Node):
             camera_clients = list(self._mjpeg_clients)
             self._mjpeg_clients.clear()
         for client in camera_clients:
+            client.closed = True
+        with self._thermal_clients_lock:
+            thermal_clients = list(self._thermal_clients)
+            self._thermal_clients.clear()
+        for client in thermal_clients:
             client.closed = True
         try:
             self._server.shutdown()

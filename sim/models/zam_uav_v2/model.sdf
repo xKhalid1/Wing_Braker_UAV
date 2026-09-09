@@ -691,6 +691,129 @@
       <child>cgo3_mount_link</child>
     </joint>
 
-    
+    <!-- ===== REMASTERED: NOSE-MOUNTED laser rangefinder + pointer + FLIR.
+      Deliberately on base_link (+X = nose by construction: prop, airspeed
+      and pitot conventions — zero frame math, zero ambiguity), ahead of and
+      clear of the gimbal assembly so no own-hardware can ever photobomb the
+      view. History: a gimbal-mounted attempt put the mount arm in-frame
+      (user-visible); the nose pose below is the configuration that produced
+      verified varied thermal fields and 300 m+ laser locks. The brain still
+      yaws the nose onto the intruder, so beam + rangefinder stay on target;
+      the gimbal RGB keeps the visual track.
+      OPTIMIZED: gpu_lidar 3-ray micro-fan @10 Hz visualize-off, thermal
+      320x256 @10 Hz visualize-off, one IR spot, static beam mesh, zero
+      collisions/plugins. SDF backup: .orig (PX4-tree copy synced under the
+      copy-first permission). ===== -->
+    <link name="laser_link">
+      <pose>0.35 0 0.02 0 0 0</pose>
+      <inertial>
+        <mass>0.02</mass>
+        <inertia>
+          <ixx>1e-06</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>1e-06</iyy><iyz>0</iyz><izz>1e-06</izz>
+        </inertia>
+      </inertial>
+      <!-- laser diode housing (visual only, no collision: zero physics cost) -->
+      <visual name="laser_housing_vis">
+        <geometry><box><size>0.06 0.06 0.04</size></box></geometry>
+        <material>
+          <ambient>0.1 0.1 0.1 1</ambient>
+          <diffuse>0.15 0.15 0.15 1</diffuse>
+        </material>
+      </visual>
+      <!-- visible pointer beam: thin red cylinder forward (visual only).
+        Length 30 m keeps it inside the 400 m sensor range while staying a
+        cheap static mesh; the dashboard ALSO draws the lock state. -->
+      <visual name="laser_beam_vis">
+        <pose>15.0 0 0 0 1.5708 0</pose>
+        <geometry><cylinder><radius>0.015</radius><length>30.0</length></cylinder></geometry>
+        <material>
+          <ambient>1 0 0 1</ambient>
+          <diffuse>1 0.1 0.1 0.35</diffuse>
+          <emissive>1 0 0 1</emissive>
+        </material>
+      </visual>
+      <!-- IR illuminator for night ops: single low-range spot (one light =
+        minimal forward-renderer cost). Always on like real IR hardware;
+        invisible by day, decisive at night with detector night_mode. -->
+      <light name="ir_illuminator" type="spot">
+        <pose>0 0 0 0 0.35 0</pose>
+        <diffuse>0.35 0.35 0.4 1</diffuse>
+        <specular>0.1 0.1 0.12 1</specular>
+        <attenuation>
+          <range>120</range>
+          <constant>0.6</constant>
+          <linear>0.01</linear>
+          <quadratic>0.001</quadratic>
+        </attenuation>
+        <spot>
+          <inner_angle>0.35</inner_angle>
+          <outer_angle>0.7</outer_angle>
+          <falloff>1.0</falloff>
+        </spot>
+      </light>
+      <!-- Forward laser rangefinder: gpu_lidar + ray block = the exact pattern
+        from PX4's own lidar_2d_v2 model (verified working in this sim).
+        NOTE: plain type="lidar" SDF silently creates NO topic in gz-sim8,
+        and a zero-width scan never initializes — hence this shape.
+        OPTIMIZED: 3-ray micro-fan (±0.01 rad) @10 Hz, visualize off.
+        Negligible next to the 1280x720@30 Hz camera already rendering.
+        Detector reads the MIDDLE beam = the forward ray. -->
+      <!-- Real FLIR: thermal_camera renders scene heat (sky cold, ground /
+        airframe / intruder warm) — an actual thermal feed, not a colormap
+        trick. Boson-class 320x256 @10 Hz: authentic resolution AND cheap
+        (1/9th the pixels of the RGB camera). Rides the gimbal with the RGB
+        lens + laser, so all three views stay aligned on the target.
+        NOTE: detection still runs on RGB (a thermal YOLO needs thermal-
+        trained weights); thermal is the operator/visual track feed. -->
+      <!-- update_rate 10 Hz: the dashboard's degenerate-frame guard makes
+        renderer skips harmless (holds last good frame), so take the fresher
+        feed. If CPU strain returns, drop back to 5. -->
+      <sensor name="thermal" type="thermal_camera">
+        <camera>
+          <!-- 1.4 rad (~80 deg): overlaps the RGB gimbal view so a tracked
+            intruder lands in-frame; 0.9 left it staring past the target. -->
+          <horizontal_fov>1.4</horizontal_fov>
+          <image>
+            <width>320</width>
+            <height>256</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>1000</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>10</update_rate>
+        <visualize>false</visualize>
+      </sensor>
+      <sensor name="laser" type="gpu_lidar">
+        <pose>0 0 0 0 0 0</pose>
+        <ray>
+          <scan>
+            <horizontal>
+              <samples>3</samples>
+              <resolution>1</resolution>
+              <min_angle>-0.01</min_angle>
+              <max_angle>0.01</max_angle>
+            </horizontal>
+          </scan>
+          <range>
+            <min>2.0</min>
+            <max>400.0</max>
+            <resolution>0.02</resolution>
+          </range>
+        </ray>
+        <always_on>1</always_on>
+        <update_rate>10</update_rate>
+        <visualize>false</visualize>
+      </sensor>
+    </link>
+    <joint name="LaserAttachJoint" type="fixed">
+      <parent>base_link</parent>
+      <child>laser_link</child>
+    </joint>
+
   </model>
 </sdf>

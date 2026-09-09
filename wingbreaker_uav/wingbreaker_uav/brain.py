@@ -145,6 +145,11 @@ class Brain(Node):
         self.vehicle_status = msg
 
     def on_detection(self, msg):
+        # Track a moving intruder while locked: refresh the target estimate
+        # in LOCK/DECISION so the nose + gimbal + laser follow it.
+        if self.state in (MissionState.LOCK, MissionState.DECISION):
+            self.target = self._target_from_msg(msg)
+            return
         if self.state != MissionState.PATROL:
             return
         now = self.get_clock().now().nanoseconds / 1e9
@@ -158,14 +163,27 @@ class Brain(Node):
             return      # still taking off - next detection will re-trigger
         if msg.confidence < self.conf_threshold:
             return
-        self.target = {'lat': msg.latitude, 'lon': msg.longitude,
-                       'alt': msg.altitude, 'conf': msg.confidence}
+        self.target = self._target_from_msg(msg)
+        bearing = self.target.get('bearing', -1.0)
+        laser = ' LASER %.0fm' % self.target['range'] if self.target.get(
+            'laser') else ''
         self.get_logger().warn(
-            '>>> INTRUDER conf=%.2f - abandoning patrol, LOCKING' % msg.confidence)
+            '>>> INTRUDER conf=%.2f bearing=%.0f%s - PAUSING mission, '
+            'FACING intruder' % (msg.confidence, bearing, laser))
+        # PAUSE the patrol mission: cancel the in-flight waypoint goal so
+        # the fixed-wing stops transiting and loiters while we face/track.
         self._cancel_current_goal()
         self.orbit_idx = 0
         self.busy = False
-        self._set_state(MissionState.LOCK, 'flying to intruder')
+        self._set_state(MissionState.LOCK, 'paused mission, facing intruder')
+
+    @staticmethod
+    def _target_from_msg(msg):
+        return {'lat': msg.latitude, 'lon': msg.longitude,
+                'alt': msg.altitude, 'conf': msg.confidence,
+                'bearing': float(getattr(msg, 'bearing_deg', -1.0)),
+                'range': float(getattr(msg, 'range_m', -1.0)),
+                'laser': bool(getattr(msg, 'laser_locked', False))}
 
     # ---------- approval service ----------
     def on_request_interception(self, request, response):
@@ -173,6 +191,13 @@ class Brain(Node):
             response.success = False
             response.message = 'not in DECISION state (state=%d)' % self.state
             return response
+        # Optional mode switch: "auto" engages now AND skips the approval
+        # step for all future locks until the node restarts.
+        if getattr(request, 'mode', '') == 'auto':
+            self.approval_mode = 'auto'
+            self.get_logger().warn(
+                '*** APPROVAL MODE switched to AUTO by %s ***'
+                % (request.approver or 'unknown'))
         self.approval_result = bool(request.approve)
         self.approved_by = request.approver or 'unknown'
         response.success = True
@@ -237,12 +262,13 @@ class Brain(Node):
         if success and self.state == MissionState.PATROL:
             self.current_wp = (self.current_wp + 1) % len(self.waypoints)
 
-    # ---------- LOCK ----------
+    # ---------- LOCK (mission paused, nose + laser on the intruder) ----------
     def _tick_lock(self):
         if self.busy or self.target is None:
             return
         t = self.target
-        self._send_goal(t['lat'], t['lon'], t['alt'],
+        yaw = t.get('bearing', float('nan'))
+        self._send_goal(t['lat'], t['lon'], t['alt'], yaw=yaw,
                         on_done=lambda ok: self._on_target_reached(ok))
 
     def _on_target_reached(self, success):
@@ -266,14 +292,19 @@ class Brain(Node):
                             'awaiting interception approval (%s)'
                             % self.approval_mode)
 
-    # ---------- DECISION (orbit while waiting) ----------
+    # ---------- DECISION (orbit while waiting, nose on the target) ----------
     def _orbit_point(self, idx):
         t = self.target
         ang = 2.0 * math.pi * idx / max(1, self.orbit_points)
         dlat = (self.orbit_radius * math.cos(ang)) / 111320.0
         dlon = (self.orbit_radius * math.sin(ang)) / (
             111320.0 * math.cos(math.radians(t['lat'])))
-        return t['lat'] + dlat, t['lon'] + dlon, t['alt']
+        lat, lon = t['lat'] + dlat, t['lon'] + dlon
+        # Face the intruder from the orbit point: bearing back to target.
+        yaw = math.degrees(math.atan2(
+            (t['lon'] - lon) * math.cos(math.radians(t['lat'])),
+            (t['lat'] - lat)))
+        return lat, lon, t['alt'], yaw % 360.0
 
     def _tick_decision(self):
         # approval arrived?
@@ -300,9 +331,9 @@ class Brain(Node):
         # keep orbiting the target
         if self.busy or not self.fly_client.wait_for_server(timeout_sec=0.1):
             return
-        lat, lon, alt = self._orbit_point(self.orbit_idx)
+        lat, lon, alt, yaw = self._orbit_point(self.orbit_idx)
         self.orbit_idx = (self.orbit_idx + 1) % self.orbit_points
-        self._send_goal(lat, lon, alt, on_done=None)
+        self._send_goal(lat, lon, alt, on_done=None, yaw=yaw)
 
     # ---------- goal plumbing ----------
     def _cancel_current_goal(self):
@@ -314,12 +345,16 @@ class Brain(Node):
                 pass
             self.current_goal_handle = None
 
-    def _send_goal(self, lat, lon, alt, on_done):
+    def _send_goal(self, lat, lon, alt, on_done, yaw=float('nan')):
         self.busy = True
         goal = FlyToGPS.Goal()
         goal.latitude = float(lat)
         goal.longitude = float(lon)
         goal.altitude = float(alt)
+        try:
+            goal.yaw_deg = float(yaw)
+        except Exception:  # noqa: BLE001 — old action definition
+            pass
         self.fly_client.wait_for_server()
         fut = self.fly_client.send_goal_async(goal)
         fut.add_done_callback(lambda f: self._goal_response(f, on_done))
@@ -366,7 +401,6 @@ class Brain(Node):
         rep.header.stamp = self.get_clock().now().to_msg()
         rep.detected = detected
         rep.intercepted = intercepted
-        rep.location = 'LOCK' if t else 'n/a'
         rep.latitude_deg = float(t.get('lat', 0.0))
         rep.longitude_deg = float(t.get('lon', 0.0))
         rep.altitude_m = float(t.get('alt', 0.0))

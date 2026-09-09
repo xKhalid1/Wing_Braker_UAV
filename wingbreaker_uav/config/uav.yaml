@@ -1,4 +1,4 @@
-# Wingbreaker UAV - node configuration
+# Wingbreaker UAV - node configuration (REMASTERED checkout)
 # Coordinates below match the stock PX4 "default" gz world spawn area
 # (Zurich). Replace with your patrol area when switching worlds.
 
@@ -12,8 +12,27 @@ detector:
     sim_interval_s: 20.0
     sim_base_lat: 47.39770
     sim_base_lon: 8.54560
-    assume_range_m: 60.0          # pixel->GPS estimate range assumption (m)
+    assume_range_m: 60.0          # fallback when the laser has no fresh lock (m)
     hfov_deg: 114.6               # gimbal camera horizontal FOV
+    vfov_deg: 63.0                # gimbal camera vertical FOV (720p/114.6 HFOV)
+    laser_topic: "/laser/scan"    # optimized 1-beam rangefinder (see model.sdf)
+    laser_timeout_s: 1.5          # laser older than this -> fall back to assume_range
+    laser_min_m: 2.0              # ignore returns closer than this (own airframe)
+    night_mode: true              # true -> CLAHE+gamma enhance each inference frame
+    night_clahe_clip: 2.5         # CLAHE clip limit for night enhancement
+    frame_stride: 8               # YOLO every Nth camera frame (30Hz/8 ~= 4 inf/s, ~25% cheaper than 6)
+
+tracker_node:
+  ros__parameters:
+    gz_model: "zam_uav_v2_0"      # must match the PX4-spawned instance name
+    track_timeout_s: 3.0          # no detection for this long -> recenter + laser off
+    max_yaw_rad: 1.2
+    max_pitch_rad: 0.6
+    image_height_px: 720.0
+    vfov_deg: 63.0
+    min_confidence: 0.50          # ignore weaker boxes (night noise whips the gimbal)
+    yaw_deadband_deg: 3.0         # hold still inside this bearing error
+    lerp: 0.12                    # gimbal follow rate at 10 Hz (lower = calmer)
 
 brain:
   ros__parameters:
@@ -29,7 +48,7 @@ brain:
       - 8.54560
     patrol_alt: 65.0
     detection_conf_threshold: 0.55   # yolo26n scores intruder 0.5-0.8 at 60m
-    orbit_radius_m: 50.0        # tight orbit so wide-FOV camera always sees the static intruder cluster
+    orbit_radius_m: 25.0        # tight orbit so the tracker stays glued on (FW L1 limits how tight)
     orbit_points: 8
     decision_timeout_s: 30.0
     cooldown_s: 10.0
@@ -48,11 +67,15 @@ safety_node:
 
 intercept_llm:
   ros__parameters:
-    provider: "mock"              # mock | openai | anthropic | ollama (unwired)
-    model: "gpt-4o-mini"
-    api_key_env: "OPENAI_API_KEY"
+    provider: "mock"              # mock | ollama | openai | anthropic
+    model: "gpt-4o-mini"          # ollama e.g. "llama3.1:8b"; deepseek-chat, qwen-plus, glm-4, moonshot-v1-8k ...
+    api_key_env: "OPENAI_API_KEY" # openai/anthropic key env var (e.g. DEEPSEEK_API_KEY)
+    openai_base_url: "https://api.openai.com/v1"  # any OpenAI-compatible host: https://api.deepseek.com, https://dashscope.aliyuncs.com/compatible-mode/v1, https://open.bigmodel.cn/api/paas/v4, https://api.moonshot.cn/v1, https://openrouter.ai/api/v1, http://localhost:11434/v1, ...
+    ollama_url: "http://localhost:11434"
     confidence_threshold: 0.85
     decision_delay_s: 2.0
+    llm_timeout_s: 20.0
+    fallback_to_mock: true        # never deadlock the mission on LLM errors
 
 web_dashboard:
   ros__parameters:

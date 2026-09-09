@@ -79,13 +79,17 @@ class FlightNode(Node):
         lat = goal_handle.request.latitude
         lon = goal_handle.request.longitude
         alt = goal_handle.request.altitude
+        # yaw_deg is NaN when the caller doesn't care (e.g. plain patrol).
+        yaw = float(getattr(goal_handle.request, 'yaw_deg', float('nan')))
         self.get_logger().info(
-            'Goal: fly to (%.6f, %.6f) alt %.1f' % (lat, lon, alt))
+            'Goal: fly to (%.6f, %.6f) alt %.1f yaw %s'
+            % (lat, lon, alt,
+               'nan' if yaw != yaw else ('%.0f' % yaw)))
 
         with self._flight_lock:
-            return self._execute_flight(goal_handle, lat, lon, alt)
+            return self._execute_flight(goal_handle, lat, lon, alt, yaw)
 
-    def _execute_flight(self, goal_handle, lat, lon, alt):
+    def _execute_flight(self, goal_handle, lat, lon, alt, yaw=None):
         if goal_handle.is_cancel_requested:
             goal_handle.canceled()
             result = FlyToGPS.Result()
@@ -99,7 +103,9 @@ class FlightNode(Node):
                 self.get_logger().info('Takeoff needed - arming/taking off')
                 self.gw.call(self.gw.arm_and_takeoff(alt), timeout=90.0)
 
-            self.gw.call(self.gw.goto(lat, lon, alt), timeout=10.0)
+            yaw_cmd = 0.0 if yaw is None or yaw != yaw else float(yaw)
+            self.gw.call(self.gw.goto(lat, lon, alt, yaw_deg=yaw_cmd),
+                         timeout=10.0)
 
             # stream feedback until within arrival radius (or canceled)
             feedback = FlyToGPS.Feedback()

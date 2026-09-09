@@ -32,6 +32,7 @@ setup(
         'console_scripts': [
             'flight_node = wingbreaker_uav.flight_node:main',
             'detector = wingbreaker_uav.detector:main',
+            'tracker_node = wingbreaker_uav.tracker_node:main',
             'brain = wingbreaker_uav.brain:main',
             'engagement_node = wingbreaker_uav.engagement_node:main',
             'safety_node = wingbreaker_uav.safety_node:main',

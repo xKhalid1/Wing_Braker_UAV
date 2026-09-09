@@ -33,10 +33,39 @@ DEFAULT_QGC_PATH = "/home/khalid/QGroundControl-x86_64.AppImage"
 DEFAULT_VNC_PORT = 5901
 DEFAULT_NOVNC_PORT = 6080
 
+def _remastered_root() -> Path:
+    """Repo root for this copy (…/UAV_PROJECT_REMASTERED)."""
+    return Path(__file__).resolve().parents[3]
+
+
 NOVNC_WEB_FALLBACKS = [
+    Path("/home/khalid/UAV_PROJECT_REMASTERED/thirdparty/noVNC"),
     Path("/home/khalid/UAV_Project/thirdparty/noVNC"),
     Path("/usr/share/novnc"),
 ]
+
+
+def _default_qgc_candidates() -> list[Path]:
+    root = _remastered_root()
+    return [
+        Path("/home/khalid/QGroundControl-x86_64.AppImage"),
+        Path.home() / "qgroundcontrol" / "build" / "QGroundControl",
+        Path.home() / "QGroundControl" / "QGroundControl",
+        root / "thirdparty" / "QGroundControl-x86_64.AppImage",
+    ]
+
+
+def resolve_qgc_path(explicit: str | None) -> Path | None:
+    if explicit:
+        p = Path(explicit)
+        return p if p.is_file() else None
+    env_value = os.environ.get("QGC_PATH")
+    if env_value and Path(env_value).is_file():
+        return Path(env_value)
+    for cand in _default_qgc_candidates():
+        if cand.is_file():
+            return cand
+    return None
 
 SUPERVISOR_INTERVAL_S = 5.0
 STARTUP_TIMEOUT_S = 60.0
@@ -154,6 +183,55 @@ def find_pids(pgrep_pattern: str) -> list[int]:
 def is_running(pgrep_pattern: str) -> bool:
     """Return True if any foreign process matches the pgrep pattern."""
     return bool(find_pids(pgrep_pattern))
+
+
+def find_qgc_clip(display: str, timeout_s: float = 20.0) -> str | None:
+    """Find the QGroundControl window geometry for x11vnc -clip.
+
+    QGC opens as a small window in the corner of the Xvfb desktop (e.g.
+    925x1016+995+64 on 1920x1080), leaving the rest black. Cropping the VNC
+    server to the window rect fills the browser with QGC instead of desktop.
+    Uses xwininfo (present on the host); returns None on any failure so the
+    bridge still starts unclipped. Picks the largest QGroundControl window.
+    """
+    import re
+    import shutil
+    if shutil.which('xwininfo') is None:
+        return None
+    deadline = time.monotonic() + timeout_s
+    pattern = re.compile(r'"QGroundControl".*?(\d+x\d+\+\d+\+\d+)')
+    best = None
+    while time.monotonic() < deadline:
+        if _shutdown_requested:
+            return None
+        try:
+            out = subprocess.run(
+                ['xwininfo', '-root', '-children', '-display', display],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, timeout=10,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            time.sleep(1.0)
+            continue
+        for line in out.splitlines():
+            if '"QGroundControl"' not in line:
+                continue
+            m = pattern.search(line)
+            if not m:
+                continue
+            try:
+                w, h, x, y = (int(v) for v in re.split(r'[x+]', m.group(1)))
+                area = w * h
+            except ValueError:
+                continue
+            if area > 100 * 100 and (best is None or area > best[0]):
+                best = (area, m.group(1))
+        if best is not None:
+            log_status(f'QGC window geometry for -clip: {best[1]}')
+            return best[1]
+        time.sleep(1.0)
+    log_status('QGC window not found - x11vnc runs unclipped (black borders)')
+    return None
 
 
 def pid_alive(pid: int) -> bool:
@@ -290,6 +368,8 @@ def resolve_novnc_web_dir(explicit: str | None) -> Path | None:
     env_value = os.environ.get("NOVNC_WEB")
     if env_value:
         candidates.append(Path(env_value))
+    # Prefer the vendored copy inside this repo checkout.
+    candidates.append(_remastered_root() / "thirdparty" / "noVNC")
     candidates.extend(NOVNC_WEB_FALLBACKS)
     for candidate in candidates:
         if candidate.is_dir():
@@ -319,7 +399,9 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
         ProcessSpec(
             name="qgroundcontrol",
             pgrep_pattern=r"[Qq][Gg]round[Cc]ontrol",
-            argv=[str(args.qgc_path)],
+            # Qt -geometry fills the 1920x1080 Xvfb desktop; without it QGC
+            # opens as a small window in the corner (black desktop around it).
+            argv=[str(args.qgc_path), "-geometry", "1920x1080+0+0"],
             env=qgc_env,
         ),
         ProcessSpec(
@@ -403,13 +485,19 @@ def run_supervisor(args: argparse.Namespace, specs: list[ProcessSpec]) -> int:
         if is_running(spec.pgrep_pattern):
             procs[spec.name] = None
             log_status(f"{spec.name}: already running, leaving as-is")
-        else:
-            try:
-                procs[spec.name] = spawn_logged(spec)
-                log_status(f"{spec.name}: started (log: {log_path_for(spec)})")
-            except (FileNotFoundError, PermissionError, OSError) as exc:
-                procs[spec.name] = None
-                log_status(f"{spec.name}: failed to start ({exc})")
+            continue
+        if spec.name == 'x11vnc':
+            # Crop the VNC desktop to the QGC window (needs QGC up first;
+            # specs start in order so it is). Falls back to full desktop.
+            clip = find_qgc_clip(args.display)
+            if clip and '-clip' not in spec.argv:
+                spec.argv = spec.argv + ['-clip', clip]
+        try:
+            procs[spec.name] = spawn_logged(spec)
+            log_status(f"{spec.name}: started (log: {log_path_for(spec)})")
+        except (FileNotFoundError, PermissionError, OSError) as exc:
+            procs[spec.name] = None
+            log_status(f"{spec.name}: failed to start ({exc})")
 
     install_signal_handlers()
 
@@ -480,10 +568,16 @@ def main(argv: list[str] | None = None) -> int:
     if novnc_web_dir is None:
         return 1
 
-    qgc_path = Path(args.qgc_path)
+    qgc_path = resolve_qgc_path(args.qgc_path if args.qgc_path != DEFAULT_QGC_PATH else None) \
+        or Path(args.qgc_path)
     if not qgc_path.is_file():
-        print(f"ERROR: QGC AppImage not found: {qgc_path}", file=sys.stderr)
+        print(f"ERROR: QGC binary not found: {qgc_path}", file=sys.stderr)
+        print("Tried:", file=sys.stderr)
+        for cand in _default_qgc_candidates():
+            print(f"  - {cand}", file=sys.stderr)
+        print("Set --qgc-path or $QGC_PATH.", file=sys.stderr)
         return 1
+    args.qgc_path = str(qgc_path)
 
     return run_supervisor(args, build_specs(args, novnc_web_dir))
 
