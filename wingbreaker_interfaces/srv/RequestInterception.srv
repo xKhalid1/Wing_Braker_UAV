@@ -3,6 +3,7 @@
 # Request
 bool approve                  # true = authorize engagement
 string approver               # "human" | "llm"
+string mode                   # "" = no change; "auto" = switch approval_mode to auto
 ---
 # Response
 bool success

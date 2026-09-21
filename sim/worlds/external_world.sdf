@@ -64,12 +64,16 @@
       <link name="link">
         <collision name="collision">
           <geometry>
-            <mesh><uri>/home/zam/Downloads/tarmac_01-02.glb</uri></mesh>
+            <mesh><uri>/home/zam/Downloads/tarmac_01-02.glb</uri>
+                          <scale>0.01 0.01 0.01</scale>
+                          </mesh>
           </geometry>
         </collision>
         <visual name="visual">
           <geometry>
-            <mesh><uri>/home/zam/Downloads/tarmac_01-02.glb</uri></mesh>
+            <mesh><uri>/home/zam/Downloads/tarmac_01-02.glb</uri>
+                          <scale>0.01 0.01 0.01</scale>
+                          </mesh>
           </geometry>
         </visual>
       </link>

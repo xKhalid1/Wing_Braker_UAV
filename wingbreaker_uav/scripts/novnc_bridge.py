@@ -33,10 +33,39 @@ DEFAULT_QGC_PATH = "/home/khalid/QGroundControl-x86_64.AppImage"
 DEFAULT_VNC_PORT = 5901
 DEFAULT_NOVNC_PORT = 6080
 
+def _remastered_root() -> Path:
+    """Repo root for this copy (…/UAV_PROJECT_REMASTERED)."""
+    return Path(__file__).resolve().parents[3]
+
+
 NOVNC_WEB_FALLBACKS = [
+    Path("/home/khalid/UAV_PROJECT_REMASTERED/thirdparty/noVNC"),
     Path("/home/khalid/UAV_Project/thirdparty/noVNC"),
     Path("/usr/share/novnc"),
 ]
+
+
+def _default_qgc_candidates() -> list[Path]:
+    root = _remastered_root()
+    return [
+        Path("/home/khalid/QGroundControl-x86_64.AppImage"),
+        Path.home() / "qgroundcontrol" / "build" / "QGroundControl",
+        Path.home() / "QGroundControl" / "QGroundControl",
+        root / "thirdparty" / "QGroundControl-x86_64.AppImage",
+    ]
+
+
+def resolve_qgc_path(explicit: str | None) -> Path | None:
+    if explicit:
+        p = Path(explicit)
+        return p if p.is_file() else None
+    env_value = os.environ.get("QGC_PATH")
+    if env_value and Path(env_value).is_file():
+        return Path(env_value)
+    for cand in _default_qgc_candidates():
+        if cand.is_file():
+            return cand
+    return None
 
 SUPERVISOR_INTERVAL_S = 5.0
 STARTUP_TIMEOUT_S = 60.0
@@ -156,6 +185,55 @@ def is_running(pgrep_pattern: str) -> bool:
     return bool(find_pids(pgrep_pattern))
 
 
+def find_qgc_clip(display: str, timeout_s: float = 20.0) -> str | None:
+    """Find the QGroundControl window geometry for x11vnc -clip.
+
+    QGC opens as a small window in the corner of the Xvfb desktop (e.g.
+    925x1016+995+64 on 1920x1080), leaving the rest black. Cropping the VNC
+    server to the window rect fills the browser with QGC instead of desktop.
+    Uses xwininfo (present on the host); returns None on any failure so the
+    bridge still starts unclipped. Picks the largest QGroundControl window.
+    """
+    import re
+    import shutil
+    if shutil.which('xwininfo') is None:
+        return None
+    deadline = time.monotonic() + timeout_s
+    pattern = re.compile(r'"QGroundControl".*?(\d+x\d+\+\d+\+\d+)')
+    best = None
+    while time.monotonic() < deadline:
+        if _shutdown_requested:
+            return None
+        try:
+            out = subprocess.run(
+                ['xwininfo', '-root', '-children', '-display', display],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, timeout=10,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            time.sleep(1.0)
+            continue
+        for line in out.splitlines():
+            if '"QGroundControl"' not in line:
+                continue
+            m = pattern.search(line)
+            if not m:
+                continue
+            try:
+                w, h, x, y = (int(v) for v in re.split(r'[x+]', m.group(1)))
+                area = w * h
+            except ValueError:
+                continue
+            if area > 100 * 100 and (best is None or area > best[0]):
+                best = (area, m.group(1))
+        if best is not None:
+            log_status(f'QGC window geometry for -clip: {best[1]}')
+            return best[1]
+        time.sleep(1.0)
+    log_status('QGC window not found - x11vnc runs unclipped (black borders)')
+    return None
+
+
 def pid_alive(pid: int) -> bool:
     """Return True if the PID still exists (signal 0 probe)."""
     try:
@@ -231,6 +309,60 @@ def stop_by_pattern(pgrep_pattern: str) -> bool:
     return True
 
 
+def _unmount_stale_qgc_mounts() -> None:
+    """Unmount leftover AppImage FUSE mounts from dead QGC instances.
+
+    SIGKILLed AppImages never unmount; the dirs pile up in /tmp. Only
+    unmount (never touch live mounts — fusermount refuses busy ones), then
+    remove the empty leftover dirs. qgc-owned mounts need the setpriv
+    fallback since root cannot traverse them.
+    """
+    for m in sorted(Path("/tmp").glob(".mount_QGroun*")):
+        r = subprocess.run(["fusermount", "-u", str(m)],
+                           capture_output=True)
+        if r.returncode != 0:
+            subprocess.run(
+                ["setpriv", "--reuid", "qgc", "--regid", "qgc",
+                 "--init-groups", "fusermount", "-u", str(m)],
+                capture_output=True)
+        try:
+            if m.is_dir() and not any(m.iterdir()):
+                m.rmdir()
+        except OSError:
+            pass
+
+
+def clear_qgc_slot(qgc_pattern: str, timeout: float = 10.0) -> None:
+    """Ensure no QGC survives before a (re)start.
+
+    The AppImage forks (AppRun sh + re-exec'd binary) and kill -9 cleanups
+    orphan them holding the single-instance lock, so every new instance
+    shows the 'second instance' dialog. Kill by pattern (binary AND the
+    AppRun wrapper, whose cmdline lacks 'QGroundControl'), wait until
+    pgrep is clear, remove stale lock artifacts, then unmount stale
+    FUSE mounts.
+    """
+    stop_by_pattern(qgc_pattern)
+    stop_by_pattern(r"mount_QGroun.*/AppRun")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not find_pids(qgc_pattern) and not find_pids(r"mount_QGroun.*/AppRun"):
+            break
+        time.sleep(0.5)
+    # Stale single-instance locks: QGC's RunGuard uses QSharedMemory +
+    # QSystemSemaphore backed by /tmp/qipc_* files on this system. SIGKILLed
+    # (esp. early root-run) instances never unlink them, and root-owned
+    # 0640 files block the qgc user forever -> permanent 'second instance'
+    # dialog. Safe to remove here: no QGC process is alive at this point.
+    for lock in sorted(Path("/tmp").glob("qipc_*")):
+        try:
+            lock.unlink()
+            log_status(f"removed stale QGC lock {lock}")
+        except OSError:
+            pass
+    _unmount_stale_qgc_mounts()
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -290,6 +422,8 @@ def resolve_novnc_web_dir(explicit: str | None) -> Path | None:
     env_value = os.environ.get("NOVNC_WEB")
     if env_value:
         candidates.append(Path(env_value))
+    # Prefer the vendored copy inside this repo checkout.
+    candidates.append(_remastered_root() / "thirdparty" / "noVNC")
     candidates.extend(NOVNC_WEB_FALLBACKS)
     for candidate in candidates:
         if candidate.is_dir():
@@ -306,9 +440,31 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
     The QGC pattern matches any casing because AppImages re-exec into a mount
     whose command line differs from the original AppImage path.
     """
+    # QGC refuses to start as root ("You are running QGroundControl as
+    # root... QGroundControl will now exit"), so drop privileges to a
+    # dedicated unprivileged user via setpriv (root-only invocation, which
+    # the supervisor already is).
+    QGC_USER = "qgc"
     qgc_env = os.environ.copy()
     qgc_env["DISPLAY"] = args.display
     qgc_env["QT_QUICK_CONTROLS_STYLE"] = "Default"
+    # Qt/QGC resolve the single-instance socket and D-Bus session socket
+    # under XDG_RUNTIME_DIR. The supervisor runs as root (XDG_RUNTIME_DIR=
+    # /run/user/0, root-owned 0700), which the qgc user cannot write — lock
+    # creation then fails and QGC misreports it as "a second instance is
+    # already running". Point it at the qgc-owned runtime dir instead.
+    qgc_env["XDG_RUNTIME_DIR"] = "/tmp/runtime-qgc"
+    # QGC's serial-permission gate greps /etc/group for the dialout line
+    # containing $USER. The supervisor's root env leaks USER=root through
+    # setpriv (which does not sanitize it), so the check looks for "root"
+    # instead of "qgc" and fails forever even with dialout membership.
+    qgc_env["USER"] = QGC_USER
+    qgc_env["LOGNAME"] = QGC_USER
+    qgc_env["HOME"] = f"/home/{QGC_USER}"
+    qgc_cmd = [
+        "setpriv", "--reuid", QGC_USER, "--regid", QGC_USER,
+        "--init-groups", str(args.qgc_path),
+    ]
     web_dir_arg = str(novnc_web_dir) if novnc_web_dir is not None else ""
     return [
         ProcessSpec(
@@ -319,7 +475,11 @@ def build_specs(args: argparse.Namespace, novnc_web_dir: Path | None) -> list[Pr
         ProcessSpec(
             name="qgroundcontrol",
             pgrep_pattern=r"[Qq][Gg]round[Cc]ontrol",
-            argv=[str(args.qgc_path)],
+            # Qt -geometry fills the 1920x1080 Xvfb desktop; without it QGC
+            # opens as a small window in the corner (black desktop around it).
+            # QGC runs as an unprivileged user (see QGC_USER above) because
+            # the AppImage hard-exits when euid is root.
+            argv=qgc_cmd + ["-geometry", "1920x1080+0+0"],
             env=qgc_env,
         ),
         ProcessSpec(
@@ -398,18 +558,35 @@ def run_supervisor(args: argparse.Namespace, specs: list[ProcessSpec]) -> int:
     """Start missing processes, wait for noVNC, then supervise and restart."""
     procs: dict[str, subprocess.Popen | None] = {}
     restarts: dict[str, int] = {spec.name: 0 for spec in specs}
+    # Consecutive dead observations per spec. The AppImage start sequence
+    # (setpriv -> AppImage -> AppRun sh -> binary) has millisecond windows
+    # where no cmdline matches the pattern; require two consecutive misses
+    # (10 s apart) before restarting so a starting instance is never
+    # mistaken for a dead one (which would burn the restart budget).
+    dead_streak: dict[str, int] = {spec.name: 0 for spec in specs}
 
     for spec in specs:
         if is_running(spec.pgrep_pattern):
             procs[spec.name] = None
             log_status(f"{spec.name}: already running, leaving as-is")
-        else:
-            try:
-                procs[spec.name] = spawn_logged(spec)
-                log_status(f"{spec.name}: started (log: {log_path_for(spec)})")
-            except (FileNotFoundError, PermissionError, OSError) as exc:
-                procs[spec.name] = None
-                log_status(f"{spec.name}: failed to start ({exc})")
+            continue
+        if spec.name == 'x11vnc':
+            # Crop the VNC desktop to the QGC window (needs QGC up first;
+            # specs start in order so it is). Falls back to full desktop.
+            clip = find_qgc_clip(args.display)
+            if clip and '-clip' not in spec.argv:
+                spec.argv = spec.argv + ['-clip', clip]
+        if spec.name == 'qgroundcontrol':
+            # A stale/orphaned QGC (AppImage forks survive kills) holds the
+            # single-instance lock and turns every new start into the
+            # 'second instance' dialog — clear the slot first.
+            clear_qgc_slot(spec.pgrep_pattern)
+        try:
+            procs[spec.name] = spawn_logged(spec)
+            log_status(f"{spec.name}: started (log: {log_path_for(spec)})")
+        except (FileNotFoundError, PermissionError, OSError) as exc:
+            procs[spec.name] = None
+            log_status(f"{spec.name}: failed to start ({exc})")
 
     install_signal_handlers()
 
@@ -424,13 +601,35 @@ def run_supervisor(args: argparse.Namespace, specs: list[ProcessSpec]) -> int:
             break
         statuses: list[str] = []
         for spec in specs:
+            proc = procs[spec.name]
+            if proc is not None and proc.poll() is not None:
+                # Tracked parent exited — but the AppImage runtime forks
+                # (AppRun sh + re-exec'd binary outlive it, reparented).
+                # Only restart if NO live instance remains; otherwise adopt
+                # the survivors instead of stacking a duplicate that trips
+                # the single-instance guard.
+                procs[spec.name] = None
+                if is_running(spec.pgrep_pattern):
+                    log_status(f"{spec.name}: tracked parent exited, "
+                               f"live instance adopted")
+                proc = None
             if child_is_alive(spec, procs[spec.name]):
+                dead_streak[spec.name] = 0
                 statuses.append(f"{spec.name}=up")
+                continue
+            dead_streak[spec.name] += 1
+            if dead_streak[spec.name] < 2:
+                statuses.append(f"{spec.name}=maybe-down(1/2)")
                 continue
             if restarts[spec.name] >= MAX_RESTARTS_PER_CHILD:
                 statuses.append(f"{spec.name}=dead(give-up)")
                 continue
             restarts[spec.name] += 1
+            dead_streak[spec.name] = 0
+            if spec.name == 'qgroundcontrol':
+                # Same orphan cleanup as initial start: never stack a new
+                # QGC on top of a half-dead one holding the lock.
+                clear_qgc_slot(spec.pgrep_pattern)
             try:
                 procs[spec.name] = spawn_logged(spec)
                 statuses.append(
@@ -480,10 +679,16 @@ def main(argv: list[str] | None = None) -> int:
     if novnc_web_dir is None:
         return 1
 
-    qgc_path = Path(args.qgc_path)
+    qgc_path = resolve_qgc_path(args.qgc_path if args.qgc_path != DEFAULT_QGC_PATH else None) \
+        or Path(args.qgc_path)
     if not qgc_path.is_file():
-        print(f"ERROR: QGC AppImage not found: {qgc_path}", file=sys.stderr)
+        print(f"ERROR: QGC binary not found: {qgc_path}", file=sys.stderr)
+        print("Tried:", file=sys.stderr)
+        for cand in _default_qgc_candidates():
+            print(f"  - {cand}", file=sys.stderr)
+        print("Set --qgc-path or $QGC_PATH.", file=sys.stderr)
         return 1
+    args.qgc_path = str(qgc_path)
 
     return run_supervisor(args, build_specs(args, novnc_web_dir))
 

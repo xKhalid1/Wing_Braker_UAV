@@ -676,21 +676,177 @@
       <motorType>velocity</motorType>
     </plugin>
 
-    
-    <include merge='true'>
-      <!-- The gimbal model's camera faces -X internally (sensor yaw pi), so
-           like x500_gimbal the mount must be yawed pi to look FORWARD.
-           Optical center lands ~(mount +0.11 x, mount -0.49 z): pose chosen
-           so it sits ahead of/below the puller prop disc (x=0.3, z±~0.15),
-           clear of gear skid (x<=0.275, z~-0.20) and nose wheel. -->
-      <uri>model://gimbal</uri>
-      <pose>0.25 0 0.10 0 0 3.14159</pose>
-    </include>
-    <joint name="GimbalAttachJoint" type="fixed">
+    <!-- ===== REMASTERED single nose turret: RGB + laser + thermal + IR all
+      co-aimed on one wide-yaw mount. Retires the stock cgo3 gimbal (RGB only)
+      and the nose-fixed laser_link. Zero pose = boresight along the nose (+X);
+      the yaw joint travels +/-2.9 rad so the aircraft can hold a standoff
+      orbit (pylon turn) while the payload stays on target. The pod hangs
+      below the propeller disc and gear skid, same region as the retired
+      gimbal camera, so nothing occludes the optics. ===== -->
+    <link name='turret_yaw_link'>
+      <inertial>
+        <mass>0.08</mass>
+        <inertia>
+          <ixx>2e-05</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>2e-05</iyy><iyz>0</iyz><izz>2e-05</izz>
+        </inertia>
+      </inertial>
+      <visual name='turret_yaw_vis'>
+        <geometry><box><size>0.09 0.09 0.06</size></box></geometry>
+        <material>
+          <ambient>0.08 0.08 0.09 1</ambient>
+          <diffuse>0.13 0.13 0.15 1</diffuse>
+        </material>
+      </visual>
+    </link>
+    <joint name='turret_yaw_joint' type='revolute'>
       <parent>base_link</parent>
-      <child>cgo3_mount_link</child>
+      <child>turret_yaw_link</child>
+      <pose>0.33 0 -0.26 0 0 0</pose>
+      <axis>
+        <xyz>0 0 1</xyz>
+        <limit>
+          <lower>-2.9</lower>
+          <upper>2.9</upper>
+          <effort>5</effort>
+          <velocity>4</velocity>
+        </limit>
+        <dynamics><damping>0.05</damping></dynamics>
+      </axis>
+      <physics>
+        <ode><implicit_spring_damper>1</implicit_spring_damper></ode>
+      </physics>
     </joint>
 
-    
+    <link name='turret_payload'>
+      <inertial>
+        <mass>0.32</mass>
+        <inertia>
+          <ixx>4e-04</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>4e-04</iyy><iyz>0</iyz><izz>4e-04</izz>
+        </inertia>
+      </inertial>
+      <visual name='turret_payload_vis'>
+        <pose>0.03 0 0 0 0 0</pose>
+        <geometry><box><size>0.12 0.11 0.11</size></box></geometry>
+        <material>
+          <ambient>0.06 0.06 0.07 1</ambient>
+          <diffuse>0.10 0.10 0.12 1</diffuse>
+        </material>
+      </visual>
+      <!-- IR illuminator for night ops (one light = minimal cost). -->
+      <light name="ir_illuminator" type="spot">
+        <pose>0.06 0 0 0 0.35 0</pose>
+        <diffuse>0.35 0.35 0.4 1</diffuse>
+        <specular>0.1 0.1 0.12 1</specular>
+        <attenuation>
+          <range>120</range>
+          <constant>0.6</constant>
+          <linear>0.01</linear>
+          <quadratic>0.001</quadratic>
+        </attenuation>
+        <spot>
+          <inner_angle>0.35</inner_angle>
+          <outer_angle>0.7</outer_angle>
+          <falloff>1.0</falloff>
+        </spot>
+      </light>
+      <!-- RGB camera: forward, 1280x720@30, HFOV 2.0 rad (matches detector
+        hfov_deg 114.6). Was the cgo3 gimbal camera; now co-aimed. -->
+      <sensor name="camera" type="camera">
+        <pose>0.055 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>2.0</horizontal_fov>
+          <image>
+            <width>1280</width>
+            <height>720</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip><near>0.05</near><far>15000</far></clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <visualize>false</visualize>
+      </sensor>
+      <!-- Real FLIR thermal feed 640x512@30. -->
+      <sensor name="thermal" type="thermal_camera">
+        <pose>0.055 0 0 0 0 0</pose>
+        <camera>
+          <horizontal_fov>1.4</horizontal_fov>
+          <image><width>640</width><height>512</height><format>R8G8B8</format></image>
+          <clip><near>0.05</near><far>1000</far></clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <visualize>false</visualize>
+      </sensor>
+      <!-- Forward laser rangefinder: 3-ray micro-fan +/-0.01 rad @30 Hz.
+        Detector reads the middle beam. No visual beam mesh (it would sit in
+        the camera's own view once co-aimed; the dashboard draws lock state). -->
+      <sensor name="laser" type="gpu_lidar">
+        <pose>0.055 0 0 0 0 0</pose>
+        <ray>
+          <scan>
+            <horizontal>
+              <samples>3</samples>
+              <resolution>1</resolution>
+              <min_angle>-0.01</min_angle>
+              <max_angle>0.01</max_angle>
+            </horizontal>
+          </scan>
+          <range>
+            <min>2.0</min>
+            <max>400.0</max>
+            <resolution>0.02</resolution>
+          </range>
+        </ray>
+        <always_on>1</always_on>
+        <update_rate>30</update_rate>
+        <visualize>false</visualize>
+      </sensor>
+    </link>
+    <joint name='turret_pitch_joint' type='revolute'>
+      <parent>turret_yaw_link</parent>
+      <child>turret_payload</child>
+      <pose>0 0 -0.06 0 0 0</pose>
+      <axis>
+        <xyz>0 1 0</xyz>
+        <limit>
+          <lower>-1.1</lower>
+          <upper>1.1</upper>
+          <effort>5</effort>
+          <velocity>4</velocity>
+        </limit>
+        <dynamics><damping>0.05</damping></dynamics>
+      </axis>
+      <physics>
+        <ode><implicit_spring_damper>1</implicit_spring_damper></ode>
+      </physics>
+    </joint>
+
+    <plugin filename="gz-sim-joint-position-controller-system"
+      name="gz::sim::systems::JointPositionController">
+      <joint_name>turret_yaw_joint</joint_name>
+      <sub_topic>command/turret_yaw</sub_topic>
+      <p_gain>0.6</p_gain>
+      <i_gain>0.02</i_gain>
+      <d_gain>0.02</d_gain>
+      <i_max>0</i_max>
+      <i_min>0</i_min>
+      <cmd_max>2.0</cmd_max>
+      <cmd_min>-2.0</cmd_min>
+    </plugin>
+    <plugin filename="gz-sim-joint-position-controller-system" name="gz::sim::systems::JointPositionController">
+      <joint_name>turret_pitch_joint</joint_name>
+      <sub_topic>command/turret_pitch</sub_topic>
+      <p_gain>0.6</p_gain>
+      <i_gain>0.02</i_gain>
+      <d_gain>0.02</d_gain>
+      <i_max>0</i_max>
+      <i_min>0</i_min>
+      <cmd_max>1.5</cmd_max>
+      <cmd_min>-1.5</cmd_min>
+    </plugin>
+
   </model>
 </sdf>

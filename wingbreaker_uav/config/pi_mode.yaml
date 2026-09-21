@@ -20,7 +20,7 @@ flight_node:
   ros__parameters:
     system_address: "udpin://0.0.0.0:14540"
     status_rate_hz: 2.0
-    arrival_radius_m: 100.0
+    arrival_radius_m: 30.0
 
 safety_node:
   ros__parameters:
@@ -31,9 +31,19 @@ brain:
   ros__parameters:
     waypoints: [47.39830, 8.54560, 47.39830, 8.54660, 47.39770, 8.54660, 47.39770, 8.54560]
     patrol_alt: 65.0
-    detection_conf_threshold: 0.55
-    orbit_radius_m: 80.0
-    orbit_points: 8
+    detection_conf_threshold: 0.65
+    orbit_radius_m: 80.0        # PATROL orbit around the runway only; target standoff orbit is now standoff_radius_m
+    orbit_points: 12
+    standoff_radius_m: 100.0    # target orbit radius; keeps the fixed-wing at safe standoff
+    detection_debounce: 3       # consecutive frames above threshold before LOCK
+    orbit_step_s: 4.0           # stream one orbit waypoint per this period (FW cannot hold a tight arrival radius)
+    lock_timeout_s: 25.0        # rendezvous not completed in this time -> start orbiting from here
+    # Target binding: after LOCK the mission never switches to another drone.
+    associate_radius_m: 60.0
+    assoc_growth_mps: 5.0
+    associate_min_conf: 0.4
+    target_lost_s: 8.0
+    target_alpha: 0.4
     decision_timeout_s: 30.0
     cooldown_s: 10.0
     approval_mode: "human"

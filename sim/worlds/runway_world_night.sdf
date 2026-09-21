@@ -1,0 +1,223 @@
+<?xml version="1.0" ?>
+<!--
+  NIGHT variant of runway_world for IR + night-vision ops.
+
+  Moonlight-level directional light + dark sky/ambient so the onboard IR
+  illuminator (see sim/models/zam_uav_v2) and detector night_mode
+  (CLAHE+gamma) do the work. Shadows stay OFF for weak GPUs.
+  Launch with: ros2 launch wingbreaker_uav wingbreaker.launch.py
+                   world:=runway_world_night
+-->
+<sdf version='1.9'>
+  <world name='runway_world_night'>
+
+    <physics type='ode'>
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+
+    <gravity>0 0 -9.8</gravity>
+    <magnetic_field>6e-06 2.3e-05 -4.2e-05</magnetic_field>
+    <atmosphere type='adiabatic'/>
+
+    <spherical_coordinates>
+      <surface_model>EARTH_WGS84</surface_model>
+      <world_frame_orientation>ENU</world_frame_orientation>
+      <latitude_deg>47.397971057728974</latitude_deg>
+      <longitude_deg>8.546163739800146</longitude_deg>
+      <elevation>0</elevation>
+    </spherical_coordinates>
+
+    <light name='moonlight' type='directional'>
+      <pose>0 0 500 0 0 0</pose>
+      <cast_shadows>false</cast_shadows>
+      <intensity>0.12</intensity>
+      <direction>0.001 0.625 -0.78</direction>
+      <diffuse>0.35 0.42 0.6 1</diffuse>
+      <specular>0.08 0.1 0.16 1</specular>
+      <attenuation>
+        <range>2000</range>
+        <linear>0</linear>
+        <constant>1</constant>
+        <quadratic>0</quadratic>
+      </attenuation>
+    </light>
+
+    <scene>
+      <ambient>0.06 0.07 0.1 1</ambient>
+      <background>0.01 0.015 0.04 1</background>
+      <shadows>false</shadows>
+    </scene>
+
+    <model name='ground_plane'>
+      <static>true</static>
+      <link name='link'>
+        <collision name='collision'>
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>1 1</size>
+            </plane>
+          </geometry>
+          <surface>
+            <friction><ode/></friction>
+            <bounce/>
+            <contact/>
+          </surface>
+        </collision>
+        <visual name='visual'>
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>1 1</size>
+            </plane>
+          </geometry>
+          <material>
+            <diffuse>0.7 0.7 0.7 1</diffuse>
+            <specular>0 0 0 1</specular>
+            <ambient>0.4 0.4 0.4 1</ambient>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name='riyadh_glb'>
+      <static>true</static>
+      <!-- Visual-only terrain: collision removed so the PX4 FW isn't trapped
+           inside the terrain mesh at spawn (which broke arming with "Resolve
+           system health failures"). ground_plane below still catches the
+           vehicle; terrain renders as scenery. -->
+      <pose>0 0 0 1.5708 0 0</pose>
+      <link name='link'>
+        <visual name='visual'>
+          <geometry>
+            <mesh>
+              <uri>/home/khalid/Downloads/riyadh_srtm__mapbox_sat.glb</uri>
+              <scale>0.01 0.01 0.01</scale>
+            </mesh>
+          </geometry>
+        </visual>
+      </link>
+    </model>
+
+    <model name='runway'>
+      <static>true</static>
+      <!--
+        TODO: tune pose/scale to match runway.glb's own coordinate frame.
+        Placed near the patrol box centre (37 E, 33 N in gz coords ~= Zurich
+        lat/lon box). Z slightly above ground to avoid z-fighting.
+      -->
+      <!-- Flush with terrain: roll=pi/2 + yaw=-pi/2 lays the runway flat.
+           Z=17 sits on the riyadh terrain surface at this XY. -->
+      <pose>37 18 5 1.5708 0 -1.5708</pose>
+      <link name='link'>
+        <collision name='collision'>
+          <geometry>
+            <mesh>
+              <uri>/home/khalid/Downloads/runway.glb</uri>
+              <scale>0.1 0.1 0.1</scale>
+            </mesh>
+          </geometry>
+        </collision>
+        <visual name='visual'>
+          <geometry>
+            <mesh>
+              <uri>/home/khalid/Downloads/runway.glb</uri>
+              <scale>0.1 0.1 0.1</scale>
+            </mesh>
+          </geometry>
+          <!-- Asphalt heat retention: the runway stays warmer than the
+            surrounding cold field all night (real-life-like). -->
+          <plugin filename="gz-sim-thermal-system" name="gz::sim::systems::Thermal">
+            <temperature>296.0</temperature>
+          </plugin>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ===== REMASTERED night-airfield props: stable thermal landmarks so
+      no stare is featureless. All static, visual-only (no collision, no
+      sensors) — zero physics/render cost beyond a few boxes. Placed around
+      the patrol box centre (37, 18). -->
+    <model name='hangar'>
+      <static>true</static>
+      <pose>48 26 2 0 0 0.3</pose>
+      <link name='link'>
+        <visual name='visual'>
+          <geometry><box><size>8 6 4</size></box></geometry>
+          <material>
+            <ambient>0.25 0.25 0.28 1</ambient>
+            <diffuse>0.35 0.35 0.38 1</diffuse>
+          </material>
+          <!-- Occupied building, holds warmth. -->
+          <plugin filename="gz-sim-thermal-system" name="gz::sim::systems::Thermal">
+            <temperature>298.0</temperature>
+          </plugin>
+        </visual>
+      </link>
+    </model>
+
+    <model name='fuel_drums'>
+      <static>true</static>
+      <pose>29 11 0 0 0 0</pose>
+      <link name='link'>
+        <visual name='drum_cold'>
+          <pose>-1 0 0.6 0 0 0</pose>
+          <geometry><cylinder><radius>0.5</radius><length>1.2</length></cylinder></geometry>
+          <material>
+            <ambient>0.3 0.3 0.32 1</ambient>
+            <diffuse>0.4 0.4 0.42 1</diffuse>
+          </material>
+          <!-- Cold steel drums. -->
+          <plugin filename="gz-sim-thermal-system" name="gz::sim::systems::Thermal">
+            <temperature>283.0</temperature>
+          </plugin>
+        </visual>
+        <visual name='drum_mid'>
+          <pose>1 0 0.6 0 0 0</pose>
+          <geometry><cylinder><radius>0.5</radius><length>1.2</length></cylinder></geometry>
+          <material>
+            <ambient>0.3 0.3 0.32 1</ambient>
+            <diffuse>0.4 0.4 0.42 1</diffuse>
+          </material>
+          <plugin filename="gz-sim-thermal-system" name="gz::sim::systems::Thermal">
+            <temperature>289.0</temperature>
+          </plugin>
+        </visual>
+      </link>
+    </model>
+
+    <model name='mast_light'>
+      <static>true</static>
+      <pose>37 28 0 0 0 0</pose>
+      <link name='link'>
+        <visual name='pole'>
+          <pose>0 0 4 0 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>8</length></cylinder></geometry>
+          <material>
+            <ambient>0.2 0.2 0.22 1</ambient>
+            <diffuse>0.3 0.3 0.32 1</diffuse>
+          </material>
+          <plugin filename="gz-sim-thermal-system" name="gz::sim::systems::Thermal">
+            <temperature>287.0</temperature>
+          </plugin>
+        </visual>
+        <visual name='lamp_head'>
+          <pose>0 0 8.2 0 0 0</pose>
+          <geometry><box><size>0.6 0.6 0.3</size></box></geometry>
+          <material>
+            <ambient>0.9 0.85 0.7 1</ambient>
+            <diffuse>1.0 0.95 0.8 1</diffuse>
+            <emissive>0.6 0.55 0.4 1</emissive>
+          </material>
+          <!-- Lit lamp head: warm. -->
+          <plugin filename="gz-sim-thermal-system" name="gz::sim::systems::Thermal">
+            <temperature>299.0</temperature>
+          </plugin>
+        </visual>
+      </link>
+    </model>
+
+  </world>
+</sdf>

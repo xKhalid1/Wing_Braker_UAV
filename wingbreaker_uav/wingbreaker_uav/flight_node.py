@@ -39,14 +39,16 @@ class FlightNode(Node):
         self.status_pub = self.create_publisher(VehicleStatus, 'vehicle_status', 10)
         self.status_timer = self.create_timer(1.0 / rate, self.publish_status)
 
-        # ReentrantCallbackGroup so cancel requests are processed while a
-        # goal callback is blocking - otherwise cancels queue behind it.
+        # Newest goal wins: a superseding goal bumps the generation and the
+        # older execution loop exits on its next poll. A blocking lock here
+        # starves the executor when the brain streams orbit waypoints (and
+        # then the 5 Hz status timer stops too).
         self.server = ActionServer(self, FlyToGPS, 'fly_to_gps',
                                    self.execute_callback,
                                    callback_group=ReentrantCallbackGroup())
-        # serializes actual flight execution: goals queue here while cancels
-        # stay responsive (cancel handling does not need this lock)
-        self._flight_lock = threading.Lock()
+        self._target_gen = 0
+        # brief lock around arm/takeoff + goto submission only
+        self._command_lock = threading.Lock()
         self.get_logger().info(
             'Flight node starting - gateway connecting to %s ...' % address)
 
@@ -79,29 +81,48 @@ class FlightNode(Node):
         lat = goal_handle.request.latitude
         lon = goal_handle.request.longitude
         alt = goal_handle.request.altitude
+        # yaw_deg is NaN when the caller doesn't care (e.g. plain patrol).
+        yaw = float(getattr(goal_handle.request, 'yaw_deg', float('nan')))
+        self._target_gen += 1
+        gen = self._target_gen
         self.get_logger().info(
-            'Goal: fly to (%.6f, %.6f) alt %.1f' % (lat, lon, alt))
+            'Goal #%d: fly to (%.6f, %.6f) alt %.1f yaw %s'
+            % (gen, lat, lon, alt,
+               'nan' if yaw != yaw else ('%.0f' % yaw)))
 
-        with self._flight_lock:
-            return self._execute_flight(goal_handle, lat, lon, alt)
+        return self._execute_flight(goal_handle, gen, lat, lon, alt, yaw)
 
-    def _execute_flight(self, goal_handle, lat, lon, alt):
-        if goal_handle.is_cancel_requested:
-            goal_handle.canceled()
+    def _execute_flight(self, goal_handle, gen, lat, lon, alt, yaw=None):
+        def _finish(ok, message, canceled=False):
             result = FlyToGPS.Result()
-            result.success = False
-            result.message = 'Canceled'
+            result.success = bool(ok)
+            result.message = message
+            if canceled:
+                goal_handle.canceled()
+            elif ok:
+                goal_handle.succeed()
+            else:
+                goal_handle.abort()
             return result
+
+        if goal_handle.is_cancel_requested:
+            return _finish(False, 'Canceled', canceled=True)
 
         ok = False
         try:
-            if not self.gw.armed or not self.gw.in_air:
-                self.get_logger().info('Takeoff needed - arming/taking off')
-                self.gw.call(self.gw.arm_and_takeoff(alt), timeout=90.0)
+            with self._command_lock:
+                if gen != self._target_gen:
+                    return _finish(False, 'Superseded')
+                if not self.gw.armed or not self.gw.in_air:
+                    self.get_logger().info('Takeoff needed - arming/taking off')
+                    self.gw.call(self.gw.arm_and_takeoff(alt), timeout=90.0)
 
-            self.gw.call(self.gw.goto(lat, lon, alt), timeout=10.0)
+                yaw_cmd = 0.0 if yaw is None or yaw != yaw else float(yaw)
+                self.gw.call(self.gw.goto(lat, lon, alt, yaw_deg=yaw_cmd),
+                             timeout=10.0)
 
-            # stream feedback until within arrival radius (or canceled)
+            # stream feedback until within arrival radius, canceled, or
+            # superseded by a newer waypoint (streamed orbit)
             feedback = FlyToGPS.Feedback()
             import time
             deadline = time.time() + 300.0
@@ -110,6 +131,10 @@ class FlightNode(Node):
                     self.get_logger().warn('Goal canceled - aborting flight')
                     ok = False
                     break
+                if gen != self._target_gen:
+                    self.get_logger().info('Goal #%d superseded by #%d'
+                                           % (gen, self._target_gen))
+                    return _finish(False, 'Superseded')
                 pos = self.gw.position
                 if pos:
                     d = distance_m(pos['lat'], pos['lon'], lat, lon)
@@ -119,25 +144,15 @@ class FlightNode(Node):
                         ok = True
                         break
                 time.sleep(1.0)
-            if not ok and not (
-                    goal_handle.is_cancel_requested):
+            if not ok and not goal_handle.is_cancel_requested:
                 self.get_logger().warn('Arrival timeout - goal failed')
         except Exception as e:      # noqa: BLE001
             self.get_logger().warn('Flight error: %s' % e)
             ok = False
 
         if goal_handle.is_cancel_requested:
-            goal_handle.canceled()
-            result = FlyToGPS.Result()
-            result.success = False
-            result.message = 'Canceled'
-            return result
-
-        goal_handle.succeed()
-        result = FlyToGPS.Result()
-        result.success = ok
-        result.message = 'Arrived' if ok else 'Flight failed'
-        return result
+            return _finish(False, 'Canceled', canceled=True)
+        return _finish(ok, 'Arrived' if ok else 'Flight failed')
 
 
 def main(args=None):

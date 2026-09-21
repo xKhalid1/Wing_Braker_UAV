@@ -22,9 +22,9 @@
         <pose>0 0 .025 0 0 3.141592654</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/NXP-HGD-CF.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -32,9 +32,9 @@
         <pose>0.174 0.174 .032 0 0 -.45</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Base.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -42,9 +42,9 @@
         <pose>-0.174 0.174 .032 0 0 -.45</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Base.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -52,9 +52,9 @@
         <pose>0.174 -0.174 .032 0 0 -.45</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Base.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -62,9 +62,9 @@
         <pose>-0.174 -0.174 .032 0 0 -.45</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Base.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -335,9 +335,9 @@
         <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
+            
             <uri>model://intruder_x500_base/meshes/1345_prop_ccw.stl</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
         <material>
@@ -351,9 +351,9 @@
         <pose>0 0 -.032 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Bell.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -409,9 +409,9 @@
         <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
+            
             <uri>model://intruder_x500_base/meshes/1345_prop_ccw.stl</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
         <material>
@@ -425,9 +425,9 @@
         <pose>0 0 -.032 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Bell.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -483,9 +483,9 @@
         <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
+            
             <uri>model://intruder_x500_base/meshes/1345_prop_cw.stl</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
         <material>
@@ -499,9 +499,9 @@
         <pose>0 0 -.032 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Bell.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>
@@ -557,9 +557,9 @@
         <pose>-0.022 -0.14638461538461536 -0.016 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>0.8461538461538461 0.8461538461538461 0.8461538461538461</scale>
+            
             <uri>model://intruder_x500_base/meshes/1345_prop_cw.stl</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
         <material>
@@ -573,9 +573,9 @@
         <pose>0 0 -.032 0 0 0</pose>
         <geometry>
           <mesh>
-            <scale>1 1 1</scale>
+            
             <uri>model://intruder_x500_base/meshes/5010Bell.dae</uri>
-            <scale>10 10 10</scale>
+            <scale>12 12 12</scale>
           </mesh>
         </geometry>
       </visual>

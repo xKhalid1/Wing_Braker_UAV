@@ -1,4 +1,4 @@
-# Wingbreaker UAV - node configuration
+# Wingbreaker UAV - node configuration (REMASTERED checkout)
 # Coordinates below match the stock PX4 "default" gz world spawn area
 # (Zurich). Replace with your patrol area when switching worlds.
 
@@ -12,8 +12,32 @@ detector:
     sim_interval_s: 20.0
     sim_base_lat: 47.39770
     sim_base_lon: 8.54560
-    assume_range_m: 60.0          # pixel->GPS estimate range assumption (m)
-    hfov_deg: 114.6               # gimbal camera horizontal FOV
+    assume_range_m: 60.0          # fallback when the laser has no fresh lock (m)
+    hfov_deg: 114.6               # turret camera horizontal FOV
+    vfov_deg: 82.4                # 1280x720 @ HFOV 2.0 rad
+    laser_topic: "/laser/scan"    # optimized 1-beam rangefinder (see model.sdf)
+    laser_timeout_s: 1.5          # laser older than this -> fall back to assume_range
+    laser_min_m: 2.0              # ignore returns closer than this (own airframe)
+    turret_yaw_topic: "/tracker/turret_yaw"    # turret aim feedback
+    turret_pitch_topic: "/tracker/turret_pitch"
+    turret_timeout_s: 2.0
+    laser_center_tol: 0.03        # beam divergence ~0.6 deg; keep the gate tight
+    laser_max_use_m: 380.0        # reject near-sensor-limit returns as no-hit
+    night_mode: true              # true -> CLAHE+gamma enhance each inference frame
+    night_clahe_clip: 2.5         # CLAHE clip limit for night enhancement
+    frame_stride: 2               # YOLO every Nth camera frame (30Hz/2 = 15 inf/s on the T4 GPU)
+
+tracker_node:
+  ros__parameters:
+    gz_model: "zam_uav_v2_0"      # must match the PX4-spawned instance name
+    track_timeout_s: 8.0          # hold last aim this long through dropouts -> then recenter
+    max_yaw_rad: 2.0              # wide yaw: turret side-looks up to ~90-115 deg while the aircraft orbits
+    max_pitch_rad: 0.6
+    image_height_px: 720.0
+    vfov_deg: 82.4
+    min_confidence: 0.50          # ignore weaker boxes (night noise whips the turret)
+    yaw_deadband_deg: 1.0         # tighter centring so the co-axial laser can actually range the target
+    lerp: 0.12                    # turret follow rate at 10 Hz (lower = calmer)
 
 brain:
   ros__parameters:
@@ -28,9 +52,19 @@ brain:
       - 47.39770
       - 8.54560
     patrol_alt: 65.0
-    detection_conf_threshold: 0.55   # yolo26n scores intruder 0.5-0.8 at 60m
-    orbit_radius_m: 50.0        # tight orbit so wide-FOV camera always sees the static intruder cluster
-    orbit_points: 8
+    detection_conf_threshold: 0.65   # yolo26n scores intruder 0.5-0.8; 0.85 would make LOCK unreachable
+    orbit_radius_m: 25.0        # PATROL orbit around the runway only; target standoff orbit is now standoff_radius_m
+    orbit_points: 12
+    standoff_radius_m: 100.0    # target orbit radius; keeps the fixed-wing at safe standoff
+    detection_debounce: 3       # consecutive frames above threshold before LOCK
+    orbit_step_s: 4.0           # stream one orbit waypoint per this period (FW cannot hold a tight arrival radius)
+    lock_timeout_s: 25.0        # rendezvous not completed in this time -> start orbiting from here
+    # Target binding: after LOCK the mission never switches to another drone.
+    associate_radius_m: 60.0    # max distance a detection can be from the locked target and still count as it
+    assoc_growth_mps: 5.0       # gate grows this much per second since the last accepted update (re-acquire a mover)
+    associate_min_conf: 0.4     # ignore weak detections for target updates
+    target_lost_s: 8.0          # no consistent detection for this long -> report 'target lost' + resume patrol
+    target_alpha: 0.4           # EMA smoothing on accepted target updates
     decision_timeout_s: 30.0
     cooldown_s: 10.0
     approval_mode: "human"        # human | llm | auto
@@ -38,8 +72,8 @@ brain:
 flight_node:
   ros__parameters:
     system_address: "udpin://0.0.0.0:14540"
-    status_rate_hz: 2.0
-    arrival_radius_m: 100.0     # FW L1 loiter cannot converge tighter
+    status_rate_hz: 5.0
+    arrival_radius_m: 30.0      # must stay well below standoff_radius_m so the orbit advances
 
 safety_node:
   ros__parameters:
@@ -48,11 +82,15 @@ safety_node:
 
 intercept_llm:
   ros__parameters:
-    provider: "mock"              # mock | openai | anthropic | ollama (unwired)
-    model: "gpt-4o-mini"
-    api_key_env: "OPENAI_API_KEY"
+    provider: "mock"              # mock | ollama | openai | anthropic
+    model: "gpt-4o-mini"          # ollama e.g. "llama3.1:8b"; deepseek-chat, qwen-plus, glm-4, moonshot-v1-8k ...
+    api_key_env: "OPENAI_API_KEY" # openai/anthropic key env var (e.g. DEEPSEEK_API_KEY)
+    openai_base_url: "https://api.openai.com/v1"  # any OpenAI-compatible host: https://api.deepseek.com, https://dashscope.aliyuncs.com/compatible-mode/v1, https://open.bigmodel.cn/api/paas/v4, https://api.moonshot.cn/v1, https://openrouter.ai/api/v1, http://localhost:11434/v1, ...
+    ollama_url: "http://localhost:11434"
     confidence_threshold: 0.85
     decision_delay_s: 2.0
+    llm_timeout_s: 20.0
+    fallback_to_mock: true        # never deadlock the mission on LLM errors
 
 web_dashboard:
   ros__parameters:
