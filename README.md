@@ -161,6 +161,13 @@ before your trained weights exist. To go live:
    `target_classes: ["drone"]` (adjust to your class name),
    `use_simulated: false`.
 
+Provenance of the bundled `yolo26n_DroneDetection.pt`: trained on Roboflow on
+close-range daylight drone photos (nano, single `drone` class) and validated
+only against a real drone from a static ground camera. Airborne detection at
+range and low-light/night operation are outside its training conditions —
+that's the current binding constraint (see Known limitation above), not a
+pipeline bug.
+
 ## Interception flow
 
 1. Detector publishes an intruder above `detection_conf_threshold`.

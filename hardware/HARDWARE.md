@@ -32,17 +32,17 @@ single source of truth for hardware; the sim mirrors it where noted.
 
 | # | Part | Status | Notes / sim link |
 |---|------|--------|------------------|
-| 4 | Airframe | quad testbed (fixed-wing target TBD — type? wingspan? MTOW?) | Propulsion rows above carry over; servos + pitot (rows 11–12) only apply to the fixed-wing. |
+| 4 | Airframe | quad testbed (fixed-wing target: 3D-printed, V-tail, sectioned for 350×320 mm bed, matte black — per upstream design; type/wingspan/MTOW TBD) | Upstream README references a `hardware/` dir with printable STLs + assembly notes, but that folder was never pushed — recover it if you have it. |
 | 5 | Propellers (size, pitch, CW/CCW, count) | todo | Motor class suggests 14–16″. |
 | 6 | Battery | known — row 4 above | Still need the C-rating off the sticker. |
 | 7 | PDB / power module (voltage + current sensing) | todo — **required: OPTO ESCs give no 5 V** | Needed for battery failsafes (`safety_node` thresholds mirror this). |
 | 8 | GPS + compass module | known — row 7 above (confirm it's the M10) | Which GPS port on the 6C; mount away from power wiring. |
 | 9 | Telemetry radio | known — row 5 above |  |
 | 10 | RC receiver / RC link | known — row 6 above |  |
-| 11 | Servos + linkages | N/A on quad; todo for fixed-wing | Count depends on airframe; sim servo mapping lives in the PX4 airframe file. |
+| 11 | Servos + linkages | N/A on quad; fixed-wing per upstream: 2× aileron, 2–4× flap, 2× ruddervator (models TBD) | Upstream control surfaces are separate hinged parts, one servo each. |
 | 12 | Airspeed sensor / pitot tube | N/A on quad; required for fixed-wing |  |
 | 13 | Companion computer (vision + ROS) | todo | Jetson or Pi class — runs detector/tracker/brain (mirrors the sim nodes). |
-| 14 | Payload = sim turret, real parts: RGB camera, thermal camera, laser rangefinder, IR illuminator, 2-axis gimbal | todo | One row per sensor with model names; the sim turret (`turret_payload`) is the reference layout. |
+| 14 | Payload = sim turret, real parts: RGB camera, thermal camera, laser rangefinder, IR illuminator, 2-axis gimbal | Upstream nose bay fits a 19×19 mm FPV camera (flush lens seat, inserted from inside). Thermal/laser/IR/gimbal models TBD — one row per sensor. |
 | 15 | Buzzer + safety switch, SD cards, wiring/connectors, spares (props, arms) | todo | |
 | 16 | Ground station (QGC laptop/tablet) | known (in use with SITL) | Already exercised via the noVNC bridge. |
 
