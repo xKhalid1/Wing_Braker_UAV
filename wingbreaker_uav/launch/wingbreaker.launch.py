@@ -128,7 +128,7 @@ def generate_launch_description():
         cmd=['python3', intruder_script,
              '--mode', intruder_mode, '--world', world,
              # Intruders scattered in a wide ring around the runway so the
-             # orbiting UAV's wide-FOV gimbal camera sweeps across them.
+             # orbiting UAV's wide-FOV turret camera sweeps across them.
              '--cx', '37', '--cy', '18', '--radius', '40',
              '--alt', '65', '--num-intruders', '1'],
         output='screen')
@@ -145,13 +145,13 @@ def generate_launch_description():
     # substitution lists (f-strings would freeze the repr, not the value).
     gz_model = 'zam_uav_v2_0'
     camera_gz = ['/world/', world, f'/model/{gz_model}'
-                 '/link/camera_link/sensor/camera/image']
+                 '/link/turret_payload/sensor/camera/image']
     laser_gz = ['/world/', world, f'/model/{gz_model}'
-                '/link/laser_link/sensor/laser/scan']
+                '/link/turret_payload/sensor/laser/scan']
     thermal_gz = ['/world/', world, f'/model/{gz_model}'
-                  '/link/laser_link/sensor/thermal/image']
-    gimbal_yaw_gz = f'/model/{gz_model}/command/gimbal_yaw'
-    gimbal_pitch_gz = f'/model/{gz_model}/command/gimbal_pitch'
+                  '/link/turret_payload/sensor/thermal/image']
+    turret_yaw_gz = f'/model/{gz_model}/command/turret_yaw'
+    turret_pitch_gz = f'/model/{gz_model}/command/turret_pitch'
 
     camera_bridge = Node(
         package='ros_gz_bridge', executable='parameter_bridge',
@@ -172,7 +172,7 @@ def generate_launch_description():
         output='screen',
         condition=IfCondition(LaunchConfiguration('laser_enabled')))
 
-    # Real FLIR feed (320x256 @10 Hz thermal_camera on the gimbal link).
+    # Real FLIR feed (320x256 @10 Hz thermal_camera on the turret link).
     thermal_bridge = Node(
         package='ros_gz_bridge', executable='parameter_bridge',
         name='thermal_bridge',
@@ -181,19 +181,19 @@ def generate_launch_description():
         remappings=[(thermal_gz, '/thermal/image_raw')],
         output='screen')
 
-    # Gimbal command bridges (ROS Float64 -> GZ Double). Same topic name on
+    # Turret command bridges (ROS Float64 -> GZ Double). Same topic name on
     # both sides; the bridge converts the type in the ROS->GZ direction.
-    gimbal_yaw_bridge = Node(
+    turret_yaw_bridge = Node(
         package='ros_gz_bridge', executable='parameter_bridge',
-        name='gimbal_yaw_bridge',
+        name='turret_yaw_bridge',
         arguments=[
-            f'{gimbal_yaw_gz}@std_msgs/msg/Float64@gz.msgs.Double'],
+            f'{turret_yaw_gz}@std_msgs/msg/Float64@gz.msgs.Double'],
         output='screen')
-    gimbal_pitch_bridge = Node(
+    turret_pitch_bridge = Node(
         package='ros_gz_bridge', executable='parameter_bridge',
-        name='gimbal_pitch_bridge',
+        name='turret_pitch_bridge',
         arguments=[
-            f'{gimbal_pitch_gz}@std_msgs/msg/Float64@gz.msgs.Double'],
+            f'{turret_pitch_gz}@std_msgs/msg/Float64@gz.msgs.Double'],
         output='screen')
 
     # --- gated application nodes ---
@@ -268,8 +268,8 @@ def generate_launch_description():
         camera_bridge,
         laser_bridge,
         thermal_bridge,
-        gimbal_yaw_bridge,
-        gimbal_pitch_bridge,
+        turret_yaw_bridge,
+        turret_pitch_bridge,
         gate,
         RegisterEventHandler(OnProcessExit(target_action=gate,
                                            on_exit=app_nodes)),

@@ -550,7 +550,7 @@ header h1 span { color: var(--danger); font-weight: 700; }
   </section>
 
   <section class="panel" id="panel-camera">
-    <h2>Onboard Camera <button class="tab" id="thermal-toggle" title="Toggle the gimbal FLIR thermal feed (640x512 @30 Hz)">Thermal: off</button></h2>
+    <h2>Onboard Camera <button class="tab" id="thermal-toggle" title="Toggle the turret FLIR thermal feed (640x512 @30 Hz)">Thermal: off</button></h2>
     <div id="camera-wrap">
       <img id="camera-img" src="/camera.mjpeg" alt="Live camera" onload="document.getElementById('camera-overlay').classList.add('hidden')">
       <svg id="camera-svg" class="camera-svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
@@ -885,14 +885,14 @@ const QGC_AVAILABLE = __QGC_AVAILABLE__;
   if (QGC_AVAILABLE) el('tab-qgc').style.display = '';
 
   // Thermal (FLIR) feed toggle: swaps the camera <img> between raw MJPEG
-  // and the gimbal thermal_camera stream (/thermal.mjpeg, 320x256 @10 Hz).
+  // and the turret thermal_camera stream (/thermal.mjpeg, 320x256 @10 Hz).
   let thermalOn = false;
   el('thermal-toggle').addEventListener('click', () => {
     thermalOn = !thermalOn;
     el('camera-img').src = thermalOn ? '/thermal.mjpeg' : '/camera.mjpeg';
     el('thermal-toggle').textContent = thermalOn ? 'Thermal: on' : 'Thermal: off';
     el('thermal-toggle').classList.toggle('active', thermalOn);
-    // Detection boxes are RGB-pixel coordinates (gimbal view). The thermal
+    // Detection boxes are RGB-pixel coordinates (turret view). The thermal
     // feed is a different sensor (FOV + mount), so the box would lie —
     // hide it on the thermal view rather than mislead.
     el('camera-svg').style.display = thermalOn ? 'none' : '';
@@ -1128,7 +1128,7 @@ class WebDashboard(Node):
         self._latest_image_lock = threading.Lock()
         self._mjpeg_clients = []
         self._mjpeg_clients_lock = threading.Lock()
-        # FLIR thermal stream (/thermal/image_raw from the gimbal
+        # FLIR thermal stream (/thermal/image_raw from the turret
         # thermal_camera, 320x256 @10 Hz — always live, day and night).
         self._latest_thermal = None
         self._latest_thermal_lock = threading.Lock()

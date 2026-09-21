@@ -3,6 +3,8 @@
 Autonomous fixed-wing UAV that patrols an area, detects intruder drones with a
 YOLO camera model, chases and locks onto them, and executes interception after
 an approval step (human or LLM). Built on ROS 2 Humble + PX4 SITL + Gazebo.
+
+Real-aircraft parts list: [`hardware/HARDWARE.md`](hardware/HARDWARE.md).
 ---
 
 ## Architecture
@@ -85,10 +87,26 @@ ros2 launch wingbreaker_uav wingbreaker.launch.py approval_mode:=llm run_llm:=tr
 - **Pause + face + laser lock**: on intruder detection the brain cancels the
   patrol goal (mission paused), yaws the nose onto the bearing
   (`FlyToGPS.yaw_deg`), and keeps facing it while orbiting in DECISION.
-  The nose 1-beam laser (2–400 m @ 10 Hz, see `sim/README.md`) feeds the
+  The co-aimed turret laser (2–400 m @ 30 Hz, see `sim/README.md`) feeds the
   detector: GPS + altitude are computed from the *measured* slant range
   (`IntruderDetection.range_m/bearing_deg/laser_locked`, shown on the
-  dashboard). The `tracker_node` aims the gimbal yaw/pitch at the target.
+  dashboard). `tracker_node` aims the turret yaw/pitch at the target and
+  publishes `/tracker/turret_yaw|pitch`, which the detector folds into its
+  estimate (boresight = `heading - turret_yaw`).
+- **Standoff orbit**: on detection the brain does NOT fly at the intruder.
+  LOCK rendezvous on a circle of `standoff_radius_m` (100 m) around it, then
+  DECISION streams tangent waypoints (`orbit_step_s` 4 s, `orbit_points` 12)
+  while the turret keeps the target in frame; the 2.9 rad turret yaw is what
+  makes a fixed-wing pylon turn possible.
+- **One target per lock**: once locked, the mission never switches drones. A
+  detection only updates the target if it is within `associate_radius_m`
+  (60 m, growing with `assoc_growth_mps` so a mover can be re-acquired after a
+  dropout) and above `associate_min_conf`; anything else is logged and
+  ignored. The brain republishes the accepted detection on `/locked_target`,
+  and `tracker_node` follows THAT (not raw detections) while the mission is
+  LOCK/DECISION/ENGAGE — so the turret cannot snap to a second drone. If no
+  consistent detection arrives for `target_lost_s` (8 s), the mission reports
+  `target lost` and resumes patrol; a 1–2 s dropout just holds aim/orbit.
 - **Night vision**: `runway_world_night` (moonlight) + onboard IR spotlight
   + `detector night_mode` CLAHE/gamma enhancement (inference frames only).
 - **QGC tab**: `with_qgc:=true` launches the noVNC bridge with the stack;
@@ -100,6 +118,15 @@ ros2 launch wingbreaker_uav wingbreaker.launch.py approval_mode:=llm run_llm:=tr
 Dashboard: **http://localhost:8080** - mission state, telemetry, camera feed,
 detections, intercept reports, Approve button (human mode), QGC tab (when
 novnc_bridge is running).
+
+### Known limitation (target perception)
+The detector currently locks onto scenery rather than the intruder: at these
+ranges the 0.5 m drone is a 1-2 px speck (day run too), the aircraft's own
+nose/prop enters the frame at high turret pitch, and the laser never
+centre-gates, so `range_m` falls back to `assume_range_m`. The turret +
+standoff-orbit mechanics are verified; to get a real interception demo, fly
+the intruder closer/larger (or inside the patrol circle), mask own-structure,
+and/or add a thermal-confirmation gate. Details in `sim/README.md`.
 
 ## Node graph (what `rqt_graph` should look like)
 

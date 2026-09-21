@@ -2,7 +2,7 @@
 
 Two modes (config-driven):
 
-* Real mode (`use_simulated: false`): subscribes to the gimbal camera image,
+* Real mode (`use_simulated: false`): subscribes to the turret camera image,
   runs a YOLO model (ultralytics) on frames and converts the strongest
   detection into an estimated GPS position of the intruder.
 * Simulated mode (`use_simulated: true`, default while the trained model is
@@ -10,13 +10,16 @@ Two modes (config-driven):
   whole chase/approve/report pipeline can be exercised end-to-end.
 
 Pixel -> GPS estimate (real mode):
-  The camera looks along the vehicle nose. The horizontal pixel offset of the
-  detection center maps to a bearing offset via the camera HFOV; the target is
+  The camera is a nose turret whose aimed yaw/pitch the tracker publishes. The
+  boresight bearing is the vehicle heading rotated by the turret yaw
+  (`boresight = heading - turret_yaw`); the horizontal pixel offset of the
+  detection center adds a bearing offset via the camera HFOV. The target is
   then placed along that bearing from the vehicle's own GPS position at the
-  LASER-measured slant range when fresh (laser_locked=True), otherwise at
-  `assume_range_m`. Altitude tracks the vehicle's relative altitude, nudged by
-  the detection's vertical pixel offset scaled by the measured/assumed range,
-  so the reported GPS + altitude reflect the true distance.
+  LASER-measured slant range when fresh AND the box is near frame center
+  (laser_locked=True), otherwise at `assume_range_m`. Elevation is the turret
+  pitch (positive = down) plus the detection's vertical pixel offset, and the
+  altitude reflects that combined look-down angle scaled by the range, so the
+  reported GPS + altitude reflect the true distance.
 Night mode (`night_mode: true`): frames are enhanced with CLAHE on the L
   channel + mild gamma before YOLO, and the onboard IR illuminator model
   (see sim/models/zam_uav_v2) lights the scene. Optimized: enhancement runs
@@ -33,6 +36,7 @@ from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, LaserScan
+from std_msgs.msg import Float32
 
 try:
     import torch
@@ -69,6 +73,11 @@ class Detector(Node):
         self.laser_topic = str(p('laser_topic').value)
         self.laser_timeout_s = float(p('laser_timeout_s').value)
         self.laser_min_m = float(p('laser_min_m').value)
+        self.laser_max_use_m = float(p('laser_max_use_m').value)
+        self.turret_yaw_topic = str(p('turret_yaw_topic').value)
+        self.turret_pitch_topic = str(p('turret_pitch_topic').value)
+        self.turret_timeout_s = float(p('turret_timeout_s').value)
+        self.laser_center_tol = float(p('laser_center_tol').value)
         self.night_mode = bool(p('night_mode').value)
         self.night_clahe_clip = float(p('night_clahe_clip').value)
         self.frame_stride = int(p('frame_stride').value)
@@ -81,6 +90,9 @@ class Detector(Node):
         self._frame_count = 0
         self._laser_range = -1.0       # latest valid central-beam range (m)
         self._laser_stamp = 0.0
+        self._turret_yaw = 0.0
+        self._turret_pitch = 0.0
+        self._turret_stamp = 0.0
         self._clahe = None
 
         # ---- IO ----
@@ -92,6 +104,10 @@ class Detector(Node):
         self.laser_sub = self.create_subscription(
             LaserScan, self.laser_topic, self._on_laser,
             qos_profile_sensor_data)
+        self.create_subscription(
+            Float32, self.turret_yaw_topic, self._on_turret_yaw, 10)
+        self.create_subscription(
+            Float32, self.turret_pitch_topic, self._on_turret_pitch, 10)
 
         if self.use_simulated:
             self.timer = self.create_timer(self.sim_interval, self._scan_sim)
@@ -149,6 +165,9 @@ class Detector(Node):
             return
         if not (self.laser_min_m <= float(mid) <= float(msg.range_max)):
             return
+        # Near-sensor-limit returns are unreliable: treat them as no-hit.
+        if float(mid) >= self.laser_max_use_m:
+            return
         self._laser_range = float(mid)
         self._laser_stamp = time.time()
 
@@ -159,6 +178,20 @@ class Detector(Node):
         if (time.time() - self._laser_stamp) > self.laser_timeout_s:
             return -1.0
         return float(self._laser_range)
+
+    def _on_turret_yaw(self, msg):
+        self._turret_yaw = float(msg.data)
+        self._turret_stamp = time.time()
+
+    def _on_turret_pitch(self, msg):
+        self._turret_pitch = float(msg.data)
+        self._turret_stamp = time.time()
+
+    def _turret_now(self):
+        """Fresh (yaw_deg, pitch_deg) from the tracker, else (0, 0)."""
+        if (time.time() - self._turret_stamp) > self.turret_timeout_s:
+            return 0.0, 0.0
+        return math.degrees(self._turret_yaw), math.degrees(self._turret_pitch)
 
     def _night_enhance(self, frame):
         """CLAHE (L channel) + mild gamma. Only used on inference frames."""
@@ -185,23 +218,31 @@ class Detector(Node):
         st = self.vehicle_status
         if st is None or not st.connected:
             return None
+        yaw_deg, pitch_deg = self._turret_now()
         nx = (cx / float(image_w) - 0.5) * 2.0
         ny = (cy / float(image_h) - 0.5) * 2.0
         bearing_offset = math.degrees(math.atan(nx * math.tan(self.hfov_rad / 2)))
         heading = st.heading_deg if st.heading_deg else 0.0
-        bearing = (heading + bearing_offset) % 360.0
+        # Camera boresight = nose heading rotated by the turret yaw. Positive
+        # turret yaw = CCW = left = DECREASING compass bearing, hence minus.
+        boresight = (heading - yaw_deg) % 360.0
+        bearing = (boresight + bearing_offset) % 360.0
         laser = self._laser_now()
-        laser_locked = laser >= 0.0
+        # The laser is co-axial with the camera: only trust its range when the
+        # box is near the image centre (else the beam is not on the target).
+        # Near-sensor-limit returns are rejected in _on_laser as no-hit.
+        centered = (abs(nx) < self.laser_center_tol
+                    and abs(ny) < self.laser_center_tol)
+        laser_locked = laser >= 0.0 and centered
         slant = laser if laser_locked else self.assume_range_m
-        # Ground-plane projection of the slant range (level-flight approx).
+        # Vertical: turret pitch (positive = down) plus the pixel elevation.
         elev_offset = math.degrees(math.atan(ny * math.tan(self.vfov_rad / 2)))
-        ground_range = max(1.0, slant * math.cos(math.radians(elev_offset)))
+        elev = pitch_deg + elev_offset
+        ground_range = max(1.0, slant * math.cos(math.radians(elev)))
         lat, lon = self._destination(st.latitude_deg, st.longitude_deg,
                                      bearing, ground_range)
         own_alt = float(st.relative_altitude_m)
-        # Reflect distance in altitude: target sits below/above the nose by
-        # the vertical pixel offset scaled by slant range (pinhole approx).
-        alt = own_alt - slant * math.tan(math.radians(elev_offset))
+        alt = own_alt - slant * math.tan(math.radians(elev))
         alt = max(0.0, alt)
         return lat, lon, alt, bearing, float(slant), bool(laser_locked)
 

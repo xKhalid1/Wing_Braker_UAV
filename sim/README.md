@@ -25,26 +25,40 @@
 
 ## What changed in `zam_uav_v2` (REMASTERED only)
 
-- `laser_link`: nose-mounted forward rangefinder, 3-ray micro-fan (±0.01 rad)
-  @ 10 Hz, range 2–400 m, topic `laser/scan`, `visualize=false`.
-  Uses `gpu_lidar` + `<ray>` — the exact pattern from PX4's own `lidar_2d_v2`
-  model. (Plain `type="lidar"` SDF silently creates NO topic in gz-sim8, and
-  a zero-width scan never initializes — both verified live 2026-09-06:
-  scan topic up, center beam reading 30.2 m.) Cost ≈ 3 rays/tick —
-  negligible vs the 1280x720@30 Hz camera already rendering.
-- Pointer beam: static red emissive cylinder visual (no collision, no plugin)
-  mounted on the gimbal link beside the lens — it visibly sweeps with the
-  tracker, and the brain additionally yaws the nose onto the intruder.
-- `ir_illuminator`: ONE spot light (range 120 m, 0.7 rad cone) for night ops.
-  Always on like real IR hardware; invisible by day, decisive at night with
-  `detector.night_mode` (CLAHE + gamma, inference frames only).
-- `thermal` (FLIR): real `thermal_camera` sensor on the gimbal link beside
-  the RGB lens + laser — true scene-heat imagery, not a colormap trick.
-  Boson-class 320x256 @10 Hz, `visualize=false`: authentic resolution and
-  cheap (1/9th the RGB pixels). Bridged to `/thermal/image_raw`, dashboard
-  "Thermal" toggle. Detection still runs on RGB (thermal YOLO needs
-  thermal-trained weights).
-- Untouched for perf: IMU/baro/mag/GPS rates, 30 Hz camera, physics step.
+- **Single nose turret** (`turret_yaw_link` -> `turret_payload`), replacing the
+  stock cgo3 gimbal AND the old nose-fixed `laser_link`. All four payloads are
+  co-aimed on one 2-axis mount:
+  - yaw: revolute about +Z, travel ±2.9 rad (wide enough for a standoff/pylon
+    orbit; the retired gimbal clamped at ~1.2 rad), `command/turret_yaw`
+  - pitch: revolute about +Y (±1.1 rad, positive = nose-down),
+    `command/turret_pitch`
+  - driven by two `gz-sim-joint-position-controller-system` plugins (same
+    pattern as the servo joints). `cmd_max/min` bound PID output, not the
+    target, so the full travel is usable.
+  - the pod hangs below the prop disc / gear skid where the retired gimbal
+    camera sat; sensors sit 5.5 cm ahead of the pod origin so the pod visual
+    stays inside the 0.05 m near clip.
+- Payloads on `turret_payload` (all `visualize=false`):
+  - RGB `camera` 1280x720 @30, HFOV 2.0 rad -> `/camera/image_raw`
+  - `thermal` (FLIR) `thermal_camera` 640x512 @30 -> `/thermal/image_raw`
+  - `laser` rangefinder `gpu_lidar` 3-ray ±0.01 rad @30 -> `/laser/scan`
+  - `ir_illuminator` spot light (range 120 m, 0.7 rad cone), always on
+- No visual pointer beam: co-aimed with the camera it would sit in its own
+  view; the dashboard draws lock state instead.
+- Untouched: IMU/baro/mag/GPS rates, physics step, servos/motor.
+- Tracker commands the turret and publishes its aimed angles on
+  `/tracker/turret_yaw|pitch`; the detector folds them into the pixel->GPS
+  estimate (boresight = `heading - turret_yaw`).
+
+### Known limitation (verified 2026-09-10, day + night)
+The detector locks onto scenery, not the drone. Verified in BOTH worlds: the
+0.5 m intruder is a 1-2 px speck at 15-60 m through the 2.0 rad lens, the
+aircraft's own nose/prop enters the top of frame at high turret pitch, boxes
+of 100+ px imply ~12 m objects (masts/buildings), and the laser never
+centre-gates so range falls back to `assume_range_m`. The turret +
+standoff-orbit mechanics are verified; for a real demo move the intruder
+closer/larger (or inside the patrol circle), mask own-structure / limit
+up-pitch, add a thermal-confirmation gate, and/or monocular size ranging.
 
 ## Worlds
 
