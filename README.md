@@ -1,9 +1,7 @@
 # Wingbreaker — autonomous counter-UAV interceptor
 
 <p align="center">
-  <picture>
-    <img src="docs/takeoff.gif" alt="Wingbreaker fixed-wing taking off in Gazebo" width="720">
-  </picture>
+  <img src="docs/takeoff.gif" alt="Wingbreaker fixed-wing taking off in Gazebo" width="720">
 </p>
 
 <p align="center">
