@@ -97,6 +97,17 @@ dashboard at <http://localhost:8080> showing `PATROL`.
 | `with_qgc` | `false` | QGC in the browser via noVNC |
 | `laser_enabled` | `true` | bridge the laser rangefinder |
 
+No local install? The container carries ROS, Gazebo, PX4, and the Python
+dependencies:
+
+```bash
+docker compose up --build     # then http://localhost:8080
+```
+
+Linux hosts only — Docker cannot give a container host networking on macOS, and
+the GPU path through WSL2 is not reliable enough for the camera sensor. See
+[docs/DOCKER.md](docs/DOCKER.md).
+
 ```bash
 # parked target, watch the whole loop
 ros2 launch wingbreaker_uav wingbreaker.launch.py intruder_mode:=static headless:=false
@@ -160,6 +171,7 @@ training conditions.
 ## Documentation
 
 - [docs/INSTALL.md](docs/INSTALL.md) — environment setup and first run
+- [docs/DOCKER.md](docs/DOCKER.md) — container image, host networking, GUI profile
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — nodes, state machine, every topic/service/action, guidance logic
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — full parameter reference
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — failure modes and fixes

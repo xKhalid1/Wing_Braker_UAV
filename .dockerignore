@@ -1,0 +1,13 @@
+.git
+.gitignore
+.github
+build
+install
+log
+logs
+__pycache__
+*.pyc
+**/__pycache__
+
+# vendored browser assets are only used by the optional noVNC bridge at runtime
+thirdparty/node_modules

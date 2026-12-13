@@ -1,0 +1,32 @@
+# Host networking is required: ROS 2 discovery uses multicast that the default
+# bridge network does not forward, and MAVSDK needs UDP 14540/14541 on the host.
+# With host networking, the dashboard is on http://localhost:8080 and noVNC QGC
+# on http://localhost:6080, exactly as on a native install.
+services:
+  sim:
+    build: .
+    image: ghcr.io/xkhalid1/wing-braker-uav:latest
+    network_mode: host
+    stdin_open: true
+    tty: true
+    environment:
+      ROS_DOMAIN_ID: "0"
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+    command: ["headless:=true"]
+    restart: "no"
+
+  # Opt-in Gazebo window for a Linux desktop. Needs an X server and a DRI device.
+  sim-gui:
+    profiles: ["gui"]
+    build: .
+    image: ghcr.io/xkhalid1/wing-braker-uav:latest
+    network_mode: host
+    environment:
+      DISPLAY: "${DISPLAY}"
+      QT_X11_NO_MITSHM: "1"
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    devices:
+      - /dev/dri
+    command: ["headless:=false"]

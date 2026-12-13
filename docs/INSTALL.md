@@ -16,7 +16,7 @@ GB for PX4, Gazebo, and the PyTorch dependency behind `ultralytics`.
 
 ```bash
 sudo apt install ros-humble-desktop python3-colcon-common-extensions \
-                 ros-humble-cv-bridge ros-humble-ros-gz
+                 ros-humble-cv-bridge
 source /opt/ros/humble/setup.bash
 ```
 
@@ -46,11 +46,17 @@ gz sim --version     # expect 8.x
 
 ## 3. `ros_gz_bridge`
 
-The launch file bridges camera, thermal, laser, and the two turret command
-topics through `ros_gz_bridge`, which has to match your Gazebo version. The
-Humble binary package above is built against Fortress, so a Harmonic setup
-usually builds `ros_gz` from source against Harmonic. If the camera topic stays
-silent in step 8, this is the first thing to check.
+Humble officially pairs with Fortress, so the default `ros-humble-ros-gz`
+package is the wrong bridge for Harmonic. Open Robotics publishes the
+non-default pairing as a binary, which is what this install needs:
+
+```bash
+sudo apt install ros-humble-ros-gzharmonic
+```
+
+It conflicts with `ros-humble-ros-gz`, so remove that one first if a previous
+attempt installed it. No source build is required. If the camera topic stays
+silent in step 8, this package is the first thing to check.
 
 ## 4. PX4-Autopilot
 
