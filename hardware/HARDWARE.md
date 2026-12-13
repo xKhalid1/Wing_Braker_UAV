@@ -1,51 +1,61 @@
-# Hardware — interceptor build
+# Hardware
 
-Real-aircraft bill of materials for this project. `known` = on the bench.
-`todo` = fill in (ask / measure / photograph the part). Keep this file as the
-single source of truth for hardware; the sim mirrors it where noted.
+What the aircraft is made of, which part constrains what, and where the
+simulation stands in for it.
 
-> **Testbed vs target:** this hardware was bench/flight-tested on a
-> **quadcopter**, but the project itself is a **fixed-wing interceptor**
-> (that's what the sim flies). Propulsion numbers (motor/ESC/battery) carry
-> over; the fixed-wing target additionally needs an airframe with control
-> surfaces + servos and a pitot tube — rows 4, 11, 12 below.
+The confirmed configuration below is a multirotor testbed. The aircraft the
+software targets is a fixed wing, and the simulation is the reference for its
+behaviour: `sim/models/zam_uav_v2` is the airframe and
+`sim/airframes/4031_gz_zam_uav_v2` is the PX4 configuration that flies it. Each
+table notes the simulated element that mirrors the part.
 
-## Confirmed parts
+## Flight control
 
-| # | Part | Spec | Notes |
-|---|------|------|-------|
-| 1 | Motors ×4 (quad testbed) | **FlyCat i-Rotor 5010, 760KV** (50×10 mm stator, 4 mm shaft, ~80–90 g, 2–6S LiPo, 14–16″ props) | On 4S (14.8 V) ≈ 11.2 kRPM unloaded — sane for 14″ props on a heavy quad. |
-| 2 | Flight controller | **Pixhawk 6C** (Holybro, FMUv6C): STM32H743 (Cortex-M7 480 MHz, 2 MB flash / 1 MB RAM), IO STM32F103, dual IMU (ICM-42688-P + BMI055), IST8310 compass, MS5611 baro, 16× PWM, 3× serial, 2× GPS ports, 2× CAN. Ships with PX4. | This is the board the SITL stack (`4031_gz_zam_uav_v2` airframe) stands in for. |
-| 3 | ESCs ×4 | **Readytosky 40 A, 2–6S LiPo, OPTO** | Right-sized for 5010-760KV on 4S. **OPTO = no BEC**: these do NOT supply 5 V, so the Pixhawk + receiver need a separate 5 V BEC / power module (row 7). BLHeli_S class — use DShot, verify in configurator. |
-| 4 | Battery ×? | **4S1P LiPo, 14.8 V, 76.96 Wh (≈5200 mAh)** | Matches motor/ESC (4S in the 2–6S range). Confirm C-rating on the sticker. |
-| 5 | Telemetry radio | **Holybro SiK, 915 MHz, 500 mW** | Long-range link for the QGC tab (mirrors the noVNC/QGC path in sim). Check local 915 MHz legality. |
-| 6 | RC receiver | **FlySky FS-iA6B** (AFHDS 2A, 6ch, SBUS/iBUS + PPM) | Paired with the white FlySky transmitter (likely **FS-i6** — confirm model on its back label). Manual override path. |
-| 7 | GPS + compass | Bundled with the Pixhawk 6C kit | Holybro 6C kits ship a Holybro GPS (often M10) — confirm the module marking. Mount on a mast, away from power wiring. |
+| Part | Key spec | What it constrains |
+|---|---|---|
+| **Pixhawk 6C** (Holybro, FMUv6C) | STM32H743 @ 480 MHz (2 MB flash / 1 MB RAM), STM32F103 IO coprocessor, dual IMU (ICM-42688-P + BMI055), IST8310 compass, MS5611 baro, 16 PWM out, 3 serial, 2 GPS ports, 2 CAN, ships with PX4 | The single autopilot for the stack. Dual IMUs and a separate IO chip are what a fixed wing on one board needs, and 16 PWM covers every control channel the aircraft uses. Mirrors the `imu_sensor`, `air_pressure_sensor` and `magnetometer_sensor` elements of the model. |
+| **GNSS + compass module** | Holybro module from the 6C kit, with its own magnetometer | Position source for patrol, the rendezvous, and the 100 m standoff orbit. The external compass goes on a mast away from battery and ESC wiring, which is why the harness is longer than the board. Mirrors `navsat_sensor`. |
+| **Safety switch + buzzer** | Supplied with the 6C kit | Arming feedback and the last-resort disarm. Both wire to the IO coprocessor rather than the main FMU, so they keep working if the FMU side stops responding. |
 
-## Still open
+## Propulsion and power
 
-| # | Part | What to provide |
-|---|------|-----------------|
-| 8 | Propellers (size, pitch, CW/CCW ×4) | Measure diameter; expect 14–16″ for this motor on 4S. |
+| Part | Key spec | What it constrains |
+|---|---|---|
+| **4× FlyCat i-Rotor 5010** | 760 KV, 50×10 mm stator, 4 mm shaft, ~80–90 g, 2–6S, built for 14–16 in props | ≈11.2 kRPM unloaded on 4S, a sane band for 14 in props on a heavy multirotor. The simulated aircraft uses one nose tractor motor of this class (`rotor_puller_joint`, `gz-sim-multicopter-motor-model-system`), so its thrust model is one motor's, not four. |
+| **4× Readytosky 40 A ESC** | 40 A continuous, 2–6S, BLHeli_S-class firmware, DShot-capable, **OPTO** | Right-sized for the 5010 on 4S. OPTO is the spec that shapes the wiring: with no BEC, no 5 V comes out of an ESC, so the avionics rail is fed separately and the ESCs carry only motor current. |
+| **4S1P LiPo** | 14.8 V, 76.96 Wh, ≈5200 mAh | Inside the 2–6S window of both motor and ESC. Capacity is the endurance limit: `safety_node` ends the mission at 20 % remaining (`low_threshold`), so usable capacity is about four fifths of the sticker. |
 
-## Full build checklist
+## Links
 
-| # | Part | Status | Notes / sim link |
-|---|------|--------|------------------|
-| 4 | Airframe | quad testbed (fixed-wing target: 3D-printed, V-tail, sectioned for 350×320 mm bed, matte black — per upstream design; type/wingspan/MTOW TBD) | Upstream README references a `hardware/` dir with printable STLs + assembly notes, but that folder was never pushed — recover it if you have it. |
-| 5 | Propellers (size, pitch, CW/CCW, count) | todo | Motor class suggests 14–16″. |
-| 6 | Battery | known — row 4 above | Still need the C-rating off the sticker. |
-| 7 | PDB / power module (voltage + current sensing) | todo — **required: OPTO ESCs give no 5 V** | Needed for battery failsafes (`safety_node` thresholds mirror this). |
-| 8 | GPS + compass module | known — row 7 above (confirm it's the M10) | Which GPS port on the 6C; mount away from power wiring. |
-| 9 | Telemetry radio | known — row 5 above |  |
-| 10 | RC receiver / RC link | known — row 6 above |  |
-| 11 | Servos + linkages | N/A on quad; fixed-wing per upstream: 2× aileron, 2–4× flap, 2× ruddervator (models TBD) | Upstream control surfaces are separate hinged parts, one servo each. |
-| 12 | Airspeed sensor / pitot tube | N/A on quad; required for fixed-wing |  |
-| 13 | Companion computer (vision + ROS) | todo | Jetson or Pi class — runs detector/tracker/brain (mirrors the sim nodes). |
-| 14 | Payload = sim turret, real parts: RGB camera, thermal camera, laser rangefinder, IR illuminator, 2-axis gimbal | Upstream nose bay fits a 19×19 mm FPV camera (flush lens seat, inserted from inside). Thermal/laser/IR/gimbal models TBD — one row per sensor. |
-| 15 | Buzzer + safety switch, SD cards, wiring/connectors, spares (props, arms) | todo | |
-| 16 | Ground station (QGC laptop/tablet) | known (in use with SITL) | Already exercised via the noVNC bridge. |
+| Part | Key spec | What it constrains |
+|---|---|---|
+| **Holybro SiK telemetry** | 915 MHz, 500 mW, MAVLink over serial | Long-range command and telemetry, and the ground station's transport. Mirrors the UDP MAVLink path (`flight_node.system_address`, `udpin://0.0.0.0:14540`) and the in-browser QGC bridge. 915 MHz is the ISM band for the Americas; the 433 MHz variant of the same radio covers regions that reserve that band. |
+| **FlySky FS-iA6B receiver** | AFHDS 2A, 6 channels, SBUS/iBUS and PPM | The manual override path, independent of the telemetry link. Six channels leaves a flight-mode switch and an override switch on a fixed wing. |
+| **Ground station** | QGC on a laptop or tablet over the SiK link, or the dashboard's QGC tab | Mission upload, parameter review, manual override. The same QGC build already drives the simulation over MAVSDK, so the software path does not change between sim and field. |
 
-## How to fill the TODOs
+## Payload
 
-Fastest path: photograph each part's label (motor bell, ESC heatshrink, battery sticker, GPS module, telemetry radio) and drop the model numbers here. For anything unmarked, measure: prop diameter, battery voltage + capacity, wire gauge, connector types.
+The nose turret is the part the mission depends on: it has to hold a target
+while the aircraft flies a 100 m standoff orbit (`brain.standoff_radius_m`),
+which is why its yaw travel is far past a normal gimbal's. All four payloads
+are co-aimed on one two-axis mount, so they share one boresight and one set of
+pointing errors.
+
+| Element | Key spec | What it constrains |
+|---|---|---|
+| **2-axis turret** | `turret_yaw_link` → `turret_payload`, yaw ±2.9 rad, pitch ±1.1 rad, 5 N·m effort, 4 rad/s, 0.40 kg carriage | The wide yaw is the design point: the aircraft flies a pylon turn and the pod keeps looking across most of a hemisphere. `tracker_node.max_yaw_rad` is set to 2.0 rad, inside the mechanical limit. |
+| **RGB camera** | 1280×720 @ 30 Hz, HFOV 2.0 rad (114.6°), `/camera/image_raw` | The detector's only input. A wide lens keeps the target in frame through a turn and costs angular resolution: a 0.5 m drone is well under 10 px across at standoff, which is why detection at range is the open problem rather than the pipeline. `detector.hfov_deg` must match this number or pixel-to-bearing is wrong. |
+| **Thermal camera** | 640×512 @ 30 Hz, HFOV 1.4 rad, `/thermal/image_raw` | Night feed to the dashboard, and the natural confirmation channel for the RGB detector. Narrower than the RGB lens, so its pointing error differs by a few degrees at the frame edge. |
+| **Laser rangefinder** | 3-ray fan, ±0.01 rad, 2–400 m @ 30 Hz, `/laser/scan` | Turns a detection into a range instead of a guess. `detector` rejects returns under 2 m (own nose) and over 380 m (sensor-limit noise) and falls back to `assume_range_m: 60` when the return is older than 1.5 s or outside the 0.03 rad centre gate. |
+| **IR illuminator** | Spot light, 120 m range, always on | Makes the night world usable. Its 120 m reach brackets the 100 m standoff with almost no margin, so standoff distance and night image quality are coupled. |
+
+## Simulation mapping
+
+| Real element | Simulated by |
+|---|---|
+| Pixhawk 6C | PX4 SITL + `4031_gz_zam_uav_v2` airframe |
+| GNSS, IMU, baro, mag | `navsat_sensor`, `imu_sensor`, `air_pressure_sensor`, `magnetometer_sensor` in `zam_uav_v2` |
+| Telemetry + QGC | `flight_node` over MAVSDK (`:14540`), noVNC QGC bridge |
+| Nose turret | `turret_yaw_link` / `turret_payload` joints, `tracker_node` |
+| Camera, thermal, laser, IR | the four `turret_payload` sensors |
+| Intruder | `intruder_x500`, moved by `intruder_sim.py` |

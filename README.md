@@ -1,201 +1,179 @@
-# UAV Project - Drone Detector & Interceptor
+# Wingbreaker — autonomous counter-UAV interceptor
 
-Autonomous fixed-wing UAV that patrols an area, detects intruder drones with a
-YOLO camera model, chases and locks onto them, and executes interception after
-an approval step (human or LLM). Built on ROS 2 Humble + PX4 SITL + Gazebo.
+<p align="center">
+  <img src="docs/takeoff.gif" alt="Wingbreaker fixed-wing taking off in Gazebo" width="720">
+</p>
 
-Real-aircraft parts list: [`hardware/HARDWARE.md`](hardware/HARDWARE.md).
----
+<p align="center">
+  <a href="https://docs.ros.org/en/humble/"><img alt="ROS 2 Humble" src="https://img.shields.io/badge/ROS_2-Humble-22314E?logo=ros&logoColor=white"></a>
+  <a href="https://px4.io/"><img alt="PX4 SITL" src="https://img.shields.io/badge/PX4-SITL-0084BF"></a>
+  <a href="https://gazebosim.org/"><img alt="Gazebo Harmonic" src="https://img.shields.io/badge/Gazebo-Harmonic-F58113"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache_2.0-blue"></a>
+</p>
 
-## Architecture
+A fixed-wing UAV that patrols an area, detects intruder drones with an onboard
+YOLO model, holds a 100 m standoff orbit around the target, keeps it framed
+with a 2-axis nose turret, and executes an interception after an approval gate.
+Runs on ROS 2 Humble + PX4 SITL + Gazebo Harmonic.
 
-```
-camera (zam_uav_v2 gimbal) --gzbridge--> /camera/image_raw
-        |
-        v
-detector  (YOLO, model_path from config; simulated mode until trained .pt lands)
-        |  IntruderDetection (lat/lon/alt/confidence)
-        v
-brain     PATROL -> LOCK/CHASE (fly + orbit) -> DECISION -> ENGAGE -> REPORT -> PATROL
-        |             |
-        |             |-- approval_mode: human -> /request_interception (dashboard/CLI)
-        |             |-- approval_mode: llm   -> intercept_llm.py (separate node, mock default)
-        v             v
-engagement_node (simulated missile launcher) -> InterceptReport -> web_dashboard :8080
-```
+**Status: the mission logic works, the perception does not.** Guidance, the
+standoff orbit, turret aiming, target binding, and both approval paths are
+exercised in SITL. The detector is not: at 15–60 m a 0.5 m drone is a 1–2 px
+speck through the turret's 2.0 rad lens, so it locks onto scenery instead.
+Everything downstream of perception is functional, and perception is the open
+problem. Details and measurements in [sim/README.md](sim/README.md#limitation-target-perception).
 
-## Packages
+The engagement stage is a simulated launcher; there is no weapon code here.
+Autonomous counter-UAV flight is heavily regulated — flying an interceptor, or
+interfering with another aircraft, is illegal in most jurisdictions without an
+authorisation. Treat this as a study of perception, pursuit guidance, and
+approval gating.
 
-| Package | Contents |
-|---|---|
-| `wingbreaker_interfaces` | `FlyToGPS.action`, `IntruderDetection`, `VehicleStatus`, `MissionState`, `InterceptReport` msgs, `RequestInterception.srv` |
-| `wingbreaker_uav` | brain, flight_node, safety_node, engagement_node, detector, intercept_llm, web_dashboard, wait_for_topic + scripts (`novnc_bridge.py`, `intruder_sim.py`) |
+Fork of [Ziyadalshrani507/Wing_Braker_UAV](https://github.com/Ziyadalshrani507/Wing_Braker_UAV).
+Since diverging: nose turret replacing the gimbal, standoff-orbit guidance,
+single-target binding, night operations, an LLM approval node, QGC in the
+browser, and the hardware BOM.
+
+## What it does
+
+1. **Patrol** — cycles GPS waypoints over the runway.
+2. **Detect** — YOLO on the turret camera; the pixel box becomes a lat/lon/alt
+   estimate, refined by the laser rangefinder when it has a fresh return.
+3. **Lock** — the aircraft does not fly at the intruder. A fixed wing would
+   overshoot, so it rendezvouses on a 100 m standoff circle and orbits, nose in,
+   while the turret tracks.
+4. **Decide** — approval by a human on the dashboard, by the LLM node, or
+   automatically in `auto` mode.
+5. **Engage and report** — simulated fire, then an `InterceptReport` with the
+   target's coordinates to the dashboard, and back to patrol.
+
+Two rules shape the guidance. Once locked, the mission never switches targets,
+so a second drone cannot steal the turret. And no goal is ever sent to the
+intruder's own position — every LOCK and DECISION goal is a rendezvous or
+tangent point on the standoff circle.
+
+## Demo
+
+![Detection and tracking in the runway world](docs/detection.gif)
+
+The turret and the orbit in this clip behave as intended. The detection box is
+not reliably the intruder; see the status note above.
+
+The bundled weights on a real quadcopter, from a static ground camera at close
+range, daylight:
+
+<p align="center">
+  <img src="docs/real_detection.png" alt="YOLO detecting a quadcopter from a ground camera" width="480">
+</p>
 
 ## Quick start
 
 ```bash
+git clone https://github.com/xKhalid1/Wing_Braker_UAV.git ~/UAV_Project
 cd ~/UAV_Project
 source /opt/ros/humble/setup.bash
 colcon build
 source install/setup.bash
 
-# full stack: PX4 + Gazebo + camera bridge + all nodes + intruder drone
-ros2 launch wingbreaker_uav wingbreaker.launch.py
-
-# options
-ros2 launch wingbreaker_uav wingbreaker.launch.py intruder_mode:=static   # parked target
-ros2 launch wingbreaker_uav wingbreaker.launch.py approval_mode:=llm run_llm:=true
-
-# optional: QGC in browser via noVNC (needs xvfb + x11vnc installed)
-ros2 launch wingbreaker_uav qgc_novnc.launch.py
-# then open http://localhost:6080/vnc.html or use the QGC tab on the dashboard
-
-# ...or start it together with the stack (dashboard QGC tab lights up):
-ros2 launch wingbreaker_uav wingbreaker.launch.py with_qgc:=true
-
-# LLM approver (mock default; local Ollama needs no key):
-ros2 launch wingbreaker_uav wingbreaker.launch.py approval_mode:=llm run_llm:=true
-# providers via config: mock | ollama | openai (any OpenAI-compatible API)
-#   | anthropic. Errors fall back to the mock safety policy so the mission
-#   never deadlocks.
-#
-# OpenAI-compatible endpoints (provider=openai + openai_base_url + api_key_env):
-# | Who | openai_base_url | model example | key var |
-# |---|---|---|---|
-# | OpenAI | https://api.openai.com/v1 | gpt-4o-mini | OPENAI_API_KEY |
-# | DeepSeek 🇨🇳 | https://api.deepseek.com | deepseek-chat | DEEPSEEK_API_KEY |
-# | Alibaba Qwen 🇨🇳 | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus | DASHSCOPE_API_KEY |
-# | Zhipu GLM 🇨🇳 | https://open.bigmodel.cn/api/paas/v4 | glm-4 | ZHIPU_API_KEY |
-# | Moonshot/Kimi 🇨🇳 | https://api.moonshot.cn/v1 | moonshot-v1-8k | MOONSHOT_API_KEY |
-# | OpenRouter (many) | https://openrouter.ai/api/v1 | e.g. deepseek/deepseek-chat | OPENROUTER_API_KEY |
-# | Groq / Together / Mistral | their /v1 URL | mixtral-8x7b etc. | their key var |
-# | Ollama local | http://localhost:11434/v1 | llama3.1:8b | any non-empty var |
-# | vLLM / LM Studio self-host | http://host:port/v1 | your model id | any non-empty var |
-# (Base URLs change; confirm in each provider's docs. Harnesses like opencode
-#  or OpenChamber are agent frameworks, NOT model APIs — they work if/when put
-#  behind an OpenAI-compatible gateway such as LiteLLM proxy, OpenRouter, or
-#  Ollama; there is no direct "opencode provider" to wire.)
-
-# night ops (real FLIR + IR illuminator + CLAHE-enhanced detection + moonlight):
-#   1. set detector night_mode: true in config/uav.yaml (or pass at runtime)
-#   2. ros2 launch wingbreaker_uav wingbreaker.launch.py world:=runway_world_night
-#   3. dashboard camera panel -> "Thermal" toggle = live 320x256 FLIR feed
+ros2 launch wingbreaker_uav wingbreaker.launch.py headless:=false
 ```
 
-## New in REMASTERED
+Nothing else is installed yet on a fresh machine: [docs/INSTALL.md](docs/INSTALL.md)
+covers Gazebo Harmonic, PX4 at `~/PX4-Autopilot`, the airframe and model copy
+into the PX4 tree, and the Python dependencies. The launch fails without them.
 
-- **Pause + face + laser lock**: on intruder detection the brain cancels the
-  patrol goal (mission paused), yaws the nose onto the bearing
-  (`FlyToGPS.yaw_deg`), and keeps facing it while orbiting in DECISION.
-  The co-aimed turret laser (2–400 m @ 30 Hz, see `sim/README.md`) feeds the
-  detector: GPS + altitude are computed from the *measured* slant range
-  (`IntruderDetection.range_m/bearing_deg/laser_locked`, shown on the
-  dashboard). `tracker_node` aims the turret yaw/pitch at the target and
-  publishes `/tracker/turret_yaw|pitch`, which the detector folds into its
-  estimate (boresight = `heading - turret_yaw`).
-- **Standoff orbit**: on detection the brain does NOT fly at the intruder.
-  LOCK rendezvous on a circle of `standoff_radius_m` (100 m) around it, then
-  DECISION streams tangent waypoints (`orbit_step_s` 4 s, `orbit_points` 12)
-  while the turret keeps the target in frame; the 2.9 rad turret yaw is what
-  makes a fixed-wing pylon turn possible.
-- **One target per lock**: once locked, the mission never switches drones. A
-  detection only updates the target if it is within `associate_radius_m`
-  (60 m, growing with `assoc_growth_mps` so a mover can be re-acquired after a
-  dropout) and above `associate_min_conf`; anything else is logged and
-  ignored. The brain republishes the accepted detection on `/locked_target`,
-  and `tracker_node` follows THAT (not raw detections) while the mission is
-  LOCK/DECISION/ENGAGE — so the turret cannot snap to a second drone. If no
-  consistent detection arrives for `target_lost_s` (8 s), the mission reports
-  `target lost` and resumes patrol; a 1–2 s dropout just holds aim/orbit.
-- **Night vision**: `runway_world_night` (moonlight) + onboard IR spotlight
-  + `detector night_mode` CLAHE/gamma enhancement (inference frames only).
-- **QGC tab**: `with_qgc:=true` launches the noVNC bridge with the stack;
-  the dashboard auto-shows the QGC tab when `:6080` answers.
-- **Sim stays smooth**: laser is 1x1 CPU (not GPU), one extra light, no new
-  plugins; `headless:=true` (default) for tuning. Original model SDF kept at
-  `sim/models/zam_uav_v2/model.sdf.orig`; `~/PX4-Autopilot` untouched.
+Expect a Gazebo window with the aircraft on the runway, PX4 output about 10 s
+later (the launch delays it so PX4 attaches to the running server), and the
+dashboard at <http://localhost:8080> showing `PATROL`.
 
-Dashboard: **http://localhost:8080** - mission state, telemetry, camera feed,
-detections, intercept reports, Approve button (human mode), QGC tab (when
-novnc_bridge is running).
-
-### Known limitation (target perception)
-The detector currently locks onto scenery rather than the intruder: at these
-ranges the 0.5 m drone is a 1-2 px speck (day run too), the aircraft's own
-nose/prop enters the frame at high turret pitch, and the laser never
-centre-gates, so `range_m` falls back to `assume_range_m`. The turret +
-standoff-orbit mechanics are verified; to get a real interception demo, fly
-the intruder closer/larger (or inside the patrol circle), mask own-structure,
-and/or add a thermal-confirmation gate. Details in `sim/README.md`.
-
-## Node graph (what `rqt_graph` should look like)
-
-```
-                 /detections          /safe_to_fly  /battery_level
-   [detector] ────────────────▶ [brain] ◀────────────────────── [safety_node]
-       ▲                           │  │
-       │                           │  └── /fly_to_gps (action) ──▶ [flight_node]── MAVSDK ──▶ PX4 SITL :14540
-       │ /vehicle_status           │                                     │
-       │  (from flight_node)       ├── /fire (srv) ──▶ [engagement_node] │
-       │                           │                                     │
-       └───────────────────── [web_dashboard] ◀── /mission_state ─────┘│
-              ▲                    ▲      /intercept_reports            │
-              │                    └── /request_interception (srv) ◀────┘
-     /camera/image_raw                (Approve button / intercept_llm / CLI)
-       (gz bridge ◀─ gimbal camera)
-```
-
-Tips for a readable `ros2 run rqt_graph`: hide parameter services (Nodes ▸
-Hide: Services), group by node, and you should see exactly the edges above -
-one publisher per arrow source, no orphans (engagement_node shows as an
-isolated circle because it only exposes services).
-
-## Detection model
-
-`detector` reads `model_path` from `config/uav.yaml`. It ships with the stock
-`yolov8n.pt` placeholder and `use_simulated: true` so the full pipeline runs
-before your trained weights exist. To go live:
-
-1. Copy your trained drone-detection `.pt` into this folder.
-2. In `config/uav.yaml` set `detector.model_path` to its filename,
-   `target_classes: ["drone"]` (adjust to your class name),
-   `use_simulated: false`.
-
-Provenance of the bundled `yolo26n_DroneDetection.pt`: trained on Roboflow on
-close-range daylight drone photos (nano, single `drone` class) and validated
-only against a real drone from a static ground camera. Airborne detection at
-range and low-light/night operation are outside its training conditions —
-that's the current binding constraint (see Known limitation above), not a
-pipeline bug.
-
-## Interception flow
-
-1. Detector publishes an intruder above `detection_conf_threshold`.
-2. Brain abandons patrol, flies to the target (LOCK), orbits it.
-3. Approval:
-   - `human`: click **Approve** on the dashboard or call the service from CLI
-   - `llm`: the separate `intercept_llm` node decides (mock policy by default;
-     wire a real provider in `_ask_llm`)
-   - `auto`: engage immediately
-4. Engagement fires (simulated), brain publishes `InterceptReport`
-   (detected / intercepted flags, location, lat, lon, alt) shown on the
-   dashboard.
-
-## Sim assets (`sim/`)
-
-- `models/zam_uav_v2` - Reaper-style fixed-wing (IMU, baro, mag, GPS,
-  airspeed plugin, gimbal camera; lidar removed)
-- `models/intruder_drone` - static-flagged quad target moved kinematically
-- `airframes/4031_gz_zam_uav_v2` - PX4 airframe (installed into PX4 ROMFS)
-
-## System dependencies (optional, QGC-in-browser only)
+| Launch argument | Default | Effect |
+|---|---|---|
+| `intruder_mode` | `static` | `static` (parked target), `flying`, `none` |
+| `approval_mode` | `human` | `human`, `llm`, `auto` |
+| `run_llm` | `false` | start the approver node (with `approval_mode:=llm`) |
+| `world` | `runway_world` | `runway_world`, `runway_world_night` |
+| `night` | `false` | night vision in the detector and dashboard |
+| `headless` | `true` | Gazebo without a window; `false` to watch |
+| `with_qgc` | `false` | QGC in the browser via noVNC |
+| `laser_enabled` | `true` | bridge the laser rangefinder |
 
 ```bash
-sudo apt install xvfb x11vnc          # not needed for the core sim
-pip install --user websockify         # already done if ~/.local/bin/websockify exists
-# noVNC app is vendored at thirdparty/noVNC
+# parked target, watch the whole loop
+ros2 launch wingbreaker_uav wingbreaker.launch.py intruder_mode:=static headless:=false
+
+# LLM approval, mock policy by default, no API key needed
+ros2 launch wingbreaker_uav wingbreaker.launch.py approval_mode:=llm run_llm:=true
+
+# night world, IR illuminator, CLAHE-enhanced inference
+ros2 launch wingbreaker_uav wingbreaker.launch.py world:=runway_world_night night:=true
+
+# no Gazebo at all: a Raspberry Pi serves camera frames and detections over HTTP
+ros2 launch wingbreaker_uav pi_mode.launch.py pi_host:=192.168.1.42
 ```
 
-## Author
+## Hardware
 
-**xKhalid1**
+| Component | Spec |
+|---|---|
+| Flight controller | Pixhawk 6C (FMUv6C: STM32H743, dual IMU, 16 PWM), running PX4 |
+| GNSS + compass | Holybro module with its own compass, mast-mounted |
+| Safety switch | Arm/disarm switch and buzzer on the IO coprocessor |
+| Motors | 4× FlyCat i-Rotor 5010, 760 KV, 2–6S, 14–16 in props |
+| ESCs | 4× Readytosky 40 A OPTO, BLHeli_S class — no BEC, so no 5 V from the ESC |
+| Battery | 4S1P LiPo, 14.8 V, ≈5200 mAh (76.96 Wh) |
+| Telemetry | Holybro SiK, 915 MHz, 500 mW, MAVLink |
+| RC link | FlySky FS-iA6B, AFHDS 2A, 6 ch, SBUS — independent manual override |
+| Nose turret | 2-axis co-aimed pod, yaw ±2.9 rad, pitch ±1.1 rad, 0.40 kg carriage |
+| RGB camera | 1280×720 @ 30 Hz, HFOV 114.6°, the detector's input |
+| Thermal camera | 640×512 @ 30 Hz, HFOV 1.4 rad, dashboard feed and night confirmation |
+| Laser rangefinder | 3-ray fan, ±0.01 rad, 2–400 m @ 30 Hz, gated to 2–380 m in the detector |
+| IR illuminator | Always-on spot light, 120 m range |
+| Ground station | QGC on a laptop or tablet over the SiK link, or the in-browser tab |
+
+The confirmed configuration is a multirotor testbed; the aircraft the software
+targets is a fixed wing, and the simulation is the reference for its behaviour.
+Full spec, sizing rationale, and the sim-to-real mapping:
+[hardware/HARDWARE.md](hardware/HARDWARE.md).
+
+## Configuration
+
+Everything lives in [`wingbreaker_uav/config/uav.yaml`](wingbreaker_uav/config/uav.yaml);
+no code edits for normal tuning.
+
+| Key | Default | What it controls |
+|---|---|---|
+| `brain.standoff_radius_m` | `100` | target orbit radius — the keep-away distance |
+| `brain.detection_conf_threshold` | `0.65` | confidence needed to enter LOCK |
+| `brain.approval_mode` | `human` | `human`, `llm`, `auto` |
+| `detector.model_path` | `yolo26n_DroneDetection.pt` | weights, loaded from the repo root |
+| `detector.frame_stride` | `2` | run YOLO every Nth frame |
+| `tracker_node.gz_model` | `zam_uav_v2_0` | must match PX4's spawned instance name |
+
+Full parameter reference, including the LLM provider table:
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+**On the bundled weights:** trained on Roboflow on close-range daylight drone
+photos (nano, single `drone` class), validated only against a real drone from a
+static ground camera. Airborne detection at range and low light are outside
+training conditions.
+
+## Documentation
+
+- [docs/INSTALL.md](docs/INSTALL.md) — environment setup and first run
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — nodes, state machine, every topic/service/action, guidance logic
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — full parameter reference
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — failure modes and fixes
+- [hardware/HARDWARE.md](hardware/HARDWARE.md) — components, rationale, sim mapping
+- [sim/README.md](sim/README.md) — models, worlds, sensor budget, perception limitation
+- [docs/Wingbreaker_Technical_Briefing.pdf](docs/Wingbreaker_Technical_Briefing.pdf) — one-page briefing
+
+## License and credits
+
+Apache-2.0 — see [LICENSE](LICENSE).
+
+The simulation airframe derives from the PX4 `zam_uav_v2` model; the intruder
+quad derives from the PX4 X500 model, which carries its own license in
+`sim/models/intruder_x500_base/LICENSE`. noVNC is vendored under `thirdparty/`
+with upstream licenses intact.
+
+Built by [xKhalid1](https://github.com/xKhalid1).
