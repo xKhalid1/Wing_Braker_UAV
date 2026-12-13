@@ -3,7 +3,7 @@
 <package format="3">
   <name>wingbreaker_uav</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Autonomous fixed-wing counter-UAV interceptor: patrol, YOLO detection, standoff orbit, 2-axis turret tracking, and approval-gated interception on ROS 2 Humble + PX4 SITL + Gazebo.</description>
   <maintainer email="zamalsh77@gmail.com">zam</maintainer>
   <license>Apache-2.0</license>
 
