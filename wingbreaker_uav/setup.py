@@ -21,7 +21,7 @@ setup(
     zip_safe=True,
     maintainer='zam',
     maintainer_email='zamalsh77@gmail.com',
-    description='TODO: Package description',
+    description='Autonomous fixed-wing counter-UAV interceptor: patrol, YOLO detection, standoff orbit, turret tracking, approval-gated interception.',
     license='Apache-2.0',
     extras_require={
         'test': [

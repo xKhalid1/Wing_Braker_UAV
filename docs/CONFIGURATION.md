@@ -131,9 +131,9 @@ Any OpenAI-compatible host works through `openai_base_url`:
 | Ollama (local) | `http://localhost:11434/v1` | any non-empty value |
 | vLLM / LM Studio | `http://host:port/v1` | any non-empty value |
 
-Base URLs change — confirm against each provider's docs. Agent harnesses such
-as opencode are not model APIs; they work only behind an OpenAI-compatible
-gateway (LiteLLM, OpenRouter, Ollama).
+Base URLs change — confirm against each provider's docs. `openai_base_url`
+must point at a model API; coding-agent harnesses are reachable only through an
+OpenAI-compatible gateway (LiteLLM, OpenRouter, Ollama).
 
 ## web_dashboard
 

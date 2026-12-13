@@ -48,8 +48,8 @@ Also confirm `ros_gz_bridge` is installed: on Ubuntu it is the
 
 1. `tracker_node.gz_model` must equal the live instance name. A mismatch means
    commands go to a topic no joint controller is listening on.
-2. The joint controllers live in `sim/models/zam_uav_v2/model.sdf`. If you
-   restored the original model (`model.sdf.orig`), the turret links and the
+2. The joint controllers live in `sim/models/zam_uav_v2/model.sdf`. If that file
+   has been replaced by the stock PX4 model, the turret links and the
    `command/turret_yaw|pitch` topics do not exist.
 3. The turret only aims while the mission is LOCK/DECISION/ENGAGE with a bound
    target. In PATROL it holds centre.
@@ -63,10 +63,8 @@ ros2 topic echo /model/zam_uav_v2_0/command/turret_yaw
 
 Expected. This is the documented limitation, not a configuration error — at
 15–60 m the intruder is a 1–2 px speck. See
-[Project status](../README.md#project-status-verified-vs-not) and
-[`sim/README.md`](../sim/README.md). To get a demo, move the intruder closer or
-inside the patrol circle, clamp up-pitch so the nose exits the frame, or add a
-thermal gate.
+[`sim/README.md`](../sim/README.md#limitation-target-perception) for the
+measurements and for what would have to change.
 
 If no detections appear **at all**:
 

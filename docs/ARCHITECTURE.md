@@ -51,8 +51,8 @@ Two detail choices worth knowing:
 - `flight_node` and `safety_node` use **separate** MAVSDK connections
   (`udpin://0.0.0.0:14540` and `:14541`) so a stalled telemetry stream cannot
   block the safety watchdog.
-- `engagement_node` exposes `authorize` for future interlock work, but `fire`
-  currently does not require it — approval is enforced upstream by the brain.
+- `engagement_node` exposes `authorize` for interlock work, but `fire` does
+  not require it — approval is enforced upstream by the brain.
 
 ## Mission state machine
 
@@ -124,7 +124,7 @@ republishes them as the standard topics — dashboard and brain work unchanged.
 |---|---|---|---|
 | `/request_interception` | `RequestInterception` | brain | dashboard, `intercept_llm`, CLI |
 | `/fire` | `std_srvs/Trigger` | engagement_node | brain |
-| `/authorize` | `std_srvs/Trigger` | engagement_node | — (reserved) |
+| `/authorize` | `std_srvs/Trigger` | engagement_node | — (no client) |
 
 ### Action
 
